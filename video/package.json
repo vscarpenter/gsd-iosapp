@@ -6,7 +6,7 @@
   "license": "UNLICENSED",
   "private": true,
   "dependencies": {
-    "@remotion/cli": "4.0.522",
+    "@remotion/cli": "4.0.549",
     "@remotion/google-fonts": "4.0.522",
     "@remotion/media": "4.0.522",
     "react": "19.2.3",
