@@ -32,6 +32,30 @@ struct AccountSwitchTests {
         #expect(!AccountSwitch.isAccepted("u2", in: defaults))
     }
 
+    @Test func acceptingAnAccountMakesItTheAcceptedOne() {
+        let defaults = defaults()
+        AccountSwitch.accept("u1", in: defaults)
+        #expect(AccountSwitch.acceptedOwner(in: defaults) == "u1")
+        AccountSwitch.accept("u2", in: defaults)
+        #expect(AccountSwitch.isAccepted("u2", in: defaults))
+        #expect(!AccountSwitch.isAccepted("u1", in: defaults))
+    }
+
+    // The app writes through `accept` and the engine reads through `isAccepted`, each with its
+    // default store. If those defaults ever differed, every signed-in user would be held for good.
+    @Test func theWriterAndTheReaderShareOneStoreByDefault() {
+        let before = AccountSwitch.acceptedOwner()
+        defer {
+            if let before { AccountSwitch.accept(before) }
+            else { UserDefaults.standard.removeObject(forKey: AccountSwitch.acceptedOwnerKey) }
+        }
+        let probe = "probe-\(UUID().uuidString)"
+        AccountSwitch.accept(probe)
+        #expect(AccountSwitch.isAccepted(probe))
+        #expect(AccountSwitch.acceptedOwner() == probe)
+        #expect(UserDefaults.standard.string(forKey: AccountSwitch.acceptedOwnerKey) == probe)
+    }
+
     @Test func noAccountIsAcceptedUntilOneIsStored() {
         #expect(!AccountSwitch.isAccepted("u1", in: defaults()))
     }

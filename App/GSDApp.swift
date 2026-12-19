@@ -160,7 +160,8 @@ struct GSDApp: App {
         _shareDrainer = State(initialValue: shareDrainer)
         _session = State(initialValue: SessionStore(
             auth: authService, tokenStore: tokenStore, coordinator: coordinator,
-            hasLocalActiveTasks: { !store.tasks.isEmpty },
+            // A failed read counts as "has tasks": asking is safe, and accepting could upload them.
+            hasLocalActiveTasks: { (try? await store.hasStoredTasks()) ?? true },
             eraseLocal: { try await store.eraseAllData() }))
         // In-app intents (Siri/Shortcuts run in this process) resolve the SAME store via
         // AppDependencyManager. A second connection on the live DB would be invisible to
@@ -221,12 +222,8 @@ struct GSDApp: App {
                     _ = try? await store.runTrashRetentionSweep()
                     await store.refreshBadge()
                     // The app quit with the account-switch dialog up, so the session is an account
-                    // nobody accepted. Ask again before the launch sync. A failed read counts as
-                    // "has tasks": asking is safe, and accepting could upload them.
-                    if session.hasUnacceptedAccount {
-                        let hasTasks = (try? await store.hasStoredTasks()) ?? true
-                        session.resumeAccountChoice(hasLocalTasks: hasTasks)
-                    }
+                    // nobody accepted. Ask again before the launch sync.
+                    await session.resumeAccountChoice()
                     coordinator.start(trigger: .launch)
                 }
                 .onChange(of: scenePhase) { _, phase in

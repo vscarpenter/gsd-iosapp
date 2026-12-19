@@ -92,7 +92,8 @@ struct SyncEngineAccountChoiceTests {
         let server = Server()
         let accepted = Accepted(owner)
         let engine = SyncEngine(client: PocketBaseClient(baseURL: "https://api.vinny.io", executor: server),
-                                tasks: tasks, queue: queue, cursor: cursor,
+                                tasks: tasks, queue: queue,
+                                tombstones: GRDBTombstoneRepository(db), cursor: cursor,   // the app's initializer
                                 deviceId: "dev-A", tokenProvider: { Self.jwt }, rawToken: { Self.jwt },
                                 now: { Date(timeIntervalSince1970: 2_000_000_000) }, throttleMs: 0,
                                 history: GRDBSyncHistoryRepository(db),
@@ -102,6 +103,16 @@ struct SyncEngineAccountChoiceTests {
     }
 
     // MARK: Held
+
+    // A session the server ended leaves a mark that the next sign-in clears. A held run isn't that
+    // sign-in yet, so the mark is still there for the run that's accepted.
+    @Test func aHeldRunLeavesTheEndedSessionMark() async throws {
+        let stack = try await setup(localTasks: ["a"], accepted: "u1")
+        stack.cursor.markSessionEnded()
+        _ = await stack.engine.sync(trigger: .foreground)
+        _ = await stack.engine.pushNow()
+        #expect(stack.cursor.sessionEnded())
+    }
 
     @Test func aSyncForAnAccountNobodyAcceptedSendsNothing() async throws {
         let stack = try await setup(localTasks: ["a", "b"], accepted: "u1")

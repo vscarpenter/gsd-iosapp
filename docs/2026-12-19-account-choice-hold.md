@@ -57,45 +57,56 @@ trigger nobody thought of can't leave it stuck on or off.
 
 ## At launch
 
-`SessionStore.hasUnacceptedAccount` is true when the stored token's account isn't the accepted
-one. Sign-in accepts or asks as soon as the token lands, so at launch it means the app quit in
-between. The launch task then calls `resumeAccountChoice` before the launch sync:
+`SessionStore.resumeAccountChoice()` runs in the launch task, before the launch sync. Sign-in
+accepts or asks as soon as the token lands, so an unaccepted account at launch means the app
+quit in between:
 
 - The device holds tasks: the dialog comes back, with the email cached at sign-in.
 - The device holds none: the account is accepted, and sync starts.
 
-`TaskStore.tasks` is empty until the first snapshot arrives, so the launch task asks
-`TaskStore.hasStoredTasks()`, which reads the database until then. A failed read counts as
-"has tasks". Asking is safe, and accepting could upload them.
+`TaskStore.tasks` is empty until the first snapshot arrives. So the question "does this device
+hold tasks?" goes through `TaskStore.hasStoredTasks()`, which reads the database until then.
+Sign-in asks the same way now. A failed read counts as "has tasks": asking is safe, and accepting
+could upload them.
+
+An older build could quit mid-choice too. It then synced as the new account, because nothing held
+it. After this update, that device's first launch asks the question once. "Keep my tasks" carries
+on as before. The device can't tell this case from a choice left open a minute ago, so it asks.
 
 ## Where the key lives
 
-`AccountSwitch.acceptedOwnerKey` names the key and `AccountSwitch.isAccepted` reads it. Both
-`SessionStore` and the engine's wiring in `GSDApp` use them, so the two can't drift. The key is
-the one installs already hold, and a test pins its name.
+`AccountSwitch` owns the key. `SessionStore` writes through `AccountSwitch.accept` and reads
+through `acceptedOwner`. The engine's wiring in `GSDApp` reads through `isAccepted`. The key is
+the one installs already hold, and a test pins its name. Another test pins that the writer and
+the reader use the same store by default: if they differed, every signed-in user would be held.
 
 The public `SyncEngine` initializer requires `accountAccepted`, as it requires `rawToken` for the
 session fence. A second construction site can't leave the check out.
 
 ## Evidence
 
-- `SyncEngineAccountChoiceTests` has 13 tests. Nine failed before the change: each held entry
-  point sent requests as the unaccepted account. The other four are controls that show an
-  accepted account still syncs, erases, and takes realtime events.
+- `SyncEngineAccountChoiceTests` has 14 tests, built on the initializer the app uses. Nine
+  failed before the change: each held entry point sent requests as the unaccepted account. Four
+  are controls that show an accepted account still syncs, erases, and takes realtime events.
 - Eight mutations each fail a test: each entry point's check removed, a held erase reporting
   "not signed in", the check moved after the cursor and the sign-in drop, and a held sync that
   doesn't read as "no session".
-- `TaskStoreLoadStateTests` has three new tests. One failed against a version that read only the
-  loaded snapshot.
-- `AccountSwitchTests` has three new tests. One failed first.
-- `cd GSDKit && swift test` passes: 540 sync tests and 284 store tests.
+- A blind review found six more mutations that survived. Each now fails a test: the app's
+  initializer dropping the check, the reader or the writer using another store, a loaded empty
+  device reading as "has tasks", a failed read reading as "none", and the check moved after the
+  ended-session mark is cleared.
+- `TaskStoreLoadStateTests` has five new tests and `AccountSwitchTests` has five.
+- `cd GSDKit && swift test` passes: 543 sync tests and 286 store tests.
 
 ## Not verified here
 
-The `App/` half is wiring: one argument and five lines in `GSDApp.swift`, and two members in
-`SessionStore.swift`. The package tests don't compile `App/`, so it needs the three app builds.
-It also needs a run on a device: sign in as a second account, send the app to the background
-with the dialog up, and check that nothing uploads.
+The `App/` half is wiring in `GSDApp.swift` and `SessionStore.swift`. The package tests don't
+compile `App/`, so it needs the three app builds. It also needs a run on a device:
+
+- Sign in as a second account, send the app to the background with the dialog up, and check
+  that nothing uploads.
+- Quit with the dialog up and relaunch. The dialog should come back before any sync. If the
+  system dismisses it instead, that reads as Cancel and signs out.
 
 ## Not in this change
 
@@ -105,8 +116,12 @@ with the dialog up, and check that nothing uploads.
 - The Share Extension pushes a captured task straight to the server with the stored token. A
   capture made while the dialog is up goes to the new account. It's one new task, not the
   device's existing ones.
-- Account deletion's first step calls the server directly and isn't held. The dialog is modal,
-  so the user can't reach it while the choice is open.
+- Account deletion's first step calls the server directly and isn't held. The dialog covers
+  Settings while it's up, but not during the launch reads before it, or while "Start fresh"
+  erases the device.
+- A held run shows nothing. The sync chip sits idle, and a held erase reports a generic failure.
+  The only known ways into that state are the dialog itself and the "Start fresh" erase, and
+  both end it. A status line for it would need new copy.
 - Android needs no change. Its coordinator syncs only once the owner is confirmed
   (`SyncCoordinator.confirmOwner`), and realtime and the background worker wait on the same
   flag. A launch that finds an unconfirmed owner asks again and stays signed out.
