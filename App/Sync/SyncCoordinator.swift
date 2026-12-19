@@ -69,7 +69,7 @@ final class SyncCoordinator {
 
     // MARK: Ended session (docs/2026-12-19-rejected-session.md)
 
-    /// The server refused the token and the engine forgot it. Nothing here can run without one, so
+    /// The server refused the token and it's been forgotten. Nothing here can run without one, so
     /// everything stops, and the chip and Settings say why. The cursor stays: this isn't a sign-out.
     private func endSession() {
         stop()
@@ -317,7 +317,11 @@ final class SyncCoordinator {
         await refreshHealth()
     }
 
+    /// Any token read can be the one the server refuses: a sync's, the realtime connection's, a
+    /// replace flush's, or this health read's own. The engine knows whichever it was, so the
+    /// session ends here too, and the notice doesn't depend on a sync being the caller.
     private func refreshHealth() async {
         health = await engine.health(online: online)
+        if !sessionEnded, await engine.sessionEnded() { endSession() }
     }
 }

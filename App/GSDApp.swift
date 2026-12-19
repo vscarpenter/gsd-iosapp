@@ -86,11 +86,15 @@ struct GSDApp: App {
         ReminderActionInbox.attach(store: store)   // reminder Complete / Snooze buttons (B-17)
         // Auth + transport (Phase 5b). Live seams; the pure AuthService logic is unit-tested.
         let tokenStore: any TokenStore = isolated ? SignedOutTokenStore() : KeychainTokenStore()
+        // One cursor for both: the auth service marks a session the server ended, and the
+        // engine reads the mark, whichever token read met the refusal.
+        let syncCursor = SyncCursor()
         let authService = AuthService(
             client: PocketBaseClient(baseURL: AuthConfig.live.baseURL),
             presenter: LiveWebAuthPresenter(),
             tokenStore: tokenStore,
-            config: .live)
+            config: .live,
+            onSessionRefused: { syncCursor.markSessionEnded() })
         // Sync engine (Phase 5c). Writes the shared repos directly; tokenProvider proxies to
         // AuthService.validToken (nil ⇒ no-op). deviceName read here on the main-actor init.
         let deviceName = UIDevice.current.name
@@ -98,10 +102,10 @@ struct GSDApp: App {
             client: PocketBaseClient(baseURL: AuthConfig.live.baseURL),
             tasks: taskRepo, queue: queueRepo,
             tombstones: GRDBTombstoneRepository(database),   // archive + trash block stale remote copies
-            cursor: SyncCursor(),
+            cursor: syncCursor,
             deviceId: DeviceIdentity.current(nameProvider: { deviceName }).deviceId,
             tokenProvider: { try await authService.validToken() },
-            rawToken: { tokenStore.load() },   // health-only: lets an expired session say so
+            rawToken: { tokenStore.load() },   // no refresh: an expired or ended session can still say so
             forgetRefusedToken: { authService.forget(refusedToken: $0) },   // a 401 ends the session
             history: historyRepo,
             reminders: scheduler)              // reconcile cancels as it removes a task

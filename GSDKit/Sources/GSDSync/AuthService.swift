@@ -10,15 +10,22 @@ public struct AuthService: Sendable {
     private let config: AuthConfig
     private let refreshSkew: TimeInterval
     private let now: @Sendable () -> Date
+    private let onSessionRefused: @Sendable () -> Void
 
     /// `refreshSkew` defaults to 7 days: PocketBase auth tokens live ~14 days, so any sync in the
     /// back half of the lifetime extends the session. (A seconds-scale skew means an active user's
     /// token silently expires — refresh would only fire if a sync landed inside that tiny window.)
+    ///
+    /// `onSessionRefused` runs each time this service forgets a token because the server refused
+    /// it, whoever asked: a sync, the realtime connection, or a health read. The App marks the
+    /// ended session there, so the notice doesn't depend on the caller.
     public init(client: PocketBaseClient, presenter: WebAuthPresenting, tokenStore: TokenStore,
                 config: AuthConfig, refreshSkew: TimeInterval = 7 * 24 * 60 * 60,
-                now: @escaping @Sendable () -> Date = { Date() }) {
+                now: @escaping @Sendable () -> Date = { Date() },
+                onSessionRefused: @escaping @Sendable () -> Void = {}) {
         self.client = client; self.presenter = presenter; self.tokenStore = tokenStore
         self.config = config; self.refreshSkew = refreshSkew; self.now = now
+        self.onSessionRefused = onSessionRefused
     }
 
     /// ONE auth-methods fetch; hold `{state, codeVerifier}` locally; present; validate state; exchange; store.
@@ -42,9 +49,12 @@ public struct AuthService: Sendable {
 
     /// Forget a token the server refused, so the device reads as signed out and Settings offers
     /// sign-in again. Only that token goes: a sign-in may have stored a newer one while the refusal
-    /// was on its way (web `forgetRefusedToken`).
+    /// was on its way (web `forgetRefusedToken`). If the store is already empty, the user signed
+    /// out first, and there's no ended session to report.
     public func forget(refusedToken: String) {
-        if tokenStore.load() == refusedToken { tokenStore.clear() }
+        guard tokenStore.load() == refusedToken else { return }
+        tokenStore.clear()
+        onSessionRefused()
     }
 
     /// The signed-in PocketBase user id from the STORED token (no validation, no refresh) —
@@ -125,7 +135,7 @@ public struct AuthService: Sendable {
             result = try await client.authRefresh(token: token)
         } catch {
             guard tokenStore.load() == token else { throw sessionChange() }
-            if Self.isAuthRejection(error) { tokenStore.clear() }
+            if Self.isAuthRejection(error) { tokenStore.clear(); onSessionRefused() }
             throw error
         }
         guard tokenStore.load() == token else { throw sessionChange() }

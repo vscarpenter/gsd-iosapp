@@ -14,8 +14,9 @@ already asks it before it acts on a missing task, and a 401 there ended the run.
 Nothing else happened. The token stayed in the Keychain, so every run failed the same way. The
 toolbar showed "Sync error" and Settings showed a signed-in account with a Sync Now button that
 couldn't work. `AuthService` forgets a refused token only when it refreshes one, and it refreshes
-only in the last seven days of a 14-day token. A session revoked on day one showed a bare error
-for a week.
+only in a token's last seven days. The backend's tokens last 30 days
+(`docker/pb_migrations/1793562900_users_auth_token_30_days.js` in the web repo), so a session
+revoked on day one showed a bare error for up to 23 days.
 
 The refresh path had its own gap. It did forget the token, and then said nothing: the next launch
 showed sign-in buttons with no reason given.
@@ -38,11 +39,28 @@ A 401 on a sync or a push-only run ends the session:
 4. **The mark outlives the app.** A relaunch has no token, so no sync runs to report anything.
    `SyncCoordinator.start` asks the engine instead.
 
-The mark is spent when a run starts with a token, or when the user signs out. Health also ignores
-it while a token is stored, so a stale mark can't show beside a live session.
+## Whoever meets the refusal
 
-A token refused during the pre-run refresh gets the same mark. `AuthService.refresh` forgets a
-token on a 401 or a 403 there, and the device is signed out either way.
+A sync isn't the only thing that reads the token. The realtime connection reads it, and so do a
+health read, a replace flush, and each realtime event. In a token's last seven days every one of
+those refreshes first, and `AuthService.refresh` forgets a token that refresh refuses. Foreground
+starts three of them together, so the sync is often not the one the server answers first.
+
+So the mark is written in one place: `AuthService` calls `onSessionRefused` at the moment it
+forgets a refused token, in `refresh` and in `forget(refusedToken:)`. `GSDApp` points that at
+`SyncCursor.markSessionEnded`. Nothing else writes the mark.
+
+- A run that finds no token reports the ended session too, so the coordinator stops whichever
+  caller met the refusal.
+- `SyncCoordinator.refreshHealth` asks the engine after every health read, which covers a
+  refusal that no sync follows (reachability returning, a replace flush).
+- The mark is written only when this service forgot the token. If the user signed out while the
+  refusal was on its way, the store is already empty, nothing is forgotten, and nothing is
+  marked. They ended the session, and there's nothing to tell them.
+
+The mark is spent when a run starts with a token, or when the user signs out. A run with no token
+leaves it alone. Health and the engine both ignore it while a token is stored, so a stale mark
+can't show beside a live session or stop its sync.
 
 ## What a 403 means
 
@@ -50,33 +68,48 @@ Inside a run, a 403 still ends the run and still keeps the session. PocketBase a
 token with a 401. A 403 more likely comes from something in front of the server, and the web
 reads it the same way (`isSessionRefusal` in `lib/sync/error-categorizer.ts`).
 
+The refresh path is different, and this change leaves it alone. `AuthService.refresh` has always
+forgotten the token on a 401 or a 403, and it still does, so a 403 answered to a refresh in the
+token's last seven days signs the device out and now shows the notice. The web forgets only on a
+401 there (`refreshAuthOutcome` in `lib/sync/pb-auth.ts`). Android's spec says 401 or 403 on
+purpose. Which rule the two native apps keep is the same open decision (D9 in the parity plan).
+
 ## Evidence
 
-- `SyncEngineSessionRejectedTests`: on `main` a refused token left the token stored and reported
-  only an error string, on a full sync and on a push-only run. Four of its tests failed against a
-  build with the new names and no behavior. The two that spend the notice failed once the mark
-  was written and nothing cleared it. The rest are controls: a 403 or a 500 keeps the session, a
-  failed refresh that keeps its token leaves no notice, and a refusal for an older token leaves
-  a newer session alone.
+- `SyncEngineSessionRejectedTests` wires the real `AuthService` into the engine, as `GSDApp`
+  does. On `main` a refused token stayed stored and the run reported only an error string, on a
+  full sync and on a push-only run.
+- A second reader found four cases the first version missed, and each has a test that failed
+  before the fix: a refusal another caller received, a health read that meets the refusal, a run
+  with no token keeping the notice, and a sign-out while the refusal was on its way.
+- `AuthServiceSessionRefusedTests` pins when the service reports an ended session, and when it
+  doesn't: a failed refresh, a sign-out, a refusal for an older token.
+- Eleven mutations of the new guards each fail at least one test. They cover the stored-token
+  guard in `forget`, both halves of the engine's check, the two no-token reports, and the
+  push-only run spending the mark.
 - `AuthServiceTests.forgettingARefusedTokenClearsOnlyThatToken` and
   `SyncHealthTests.anEndedSessionOutranksEveryOtherWarning`, each seen failing first.
 - `swift test` passes.
 
 ## Not verified here
 
-The `App/` half is wiring: one argument in `GSDApp.swift`, the ended-session state in
-`SyncCoordinator.swift`, and one line in `SettingsView.swift`. The package tests don't compile
+The `App/` half is wiring: the shared cursor and two arguments in `GSDApp.swift`, the
+ended-session state and the check after each health read in `SyncCoordinator.swift`, and one line
+in `SettingsView.swift`. The package tests don't compile
 `App/`, so it needs the three app builds and a look at the chip and Settings on a device.
 
 ## Accepted edges
 
-- **Erase everywhere.** A 401 during the remote erase reports a failed erase and doesn't end the
-  session. The next sync does.
+- **Erase everywhere.** The remote erase asks no auth-refresh, so a dead token lists as an empty
+  account and the erase reports success with every task still on the server. That's a separate
+  bug on `main`, and this change doesn't touch it.
+- **Any 401 in a run.** The web ends the session only on auth-refresh's 401. Here a 401 from the
+  listing or a write ends it too. PocketBase answers a refused token as a guest on those routes,
+  so a 401 there still means the session is gone.
+- **Settings after a local erase.** With the notice up, Erase All Data leaves "Your tasks are
+  still on this device." on screen until the next sign-in.
 - **An empty device.** With no tasks and an empty queue, nothing asks auth-refresh, so a dead
   token still reads as a clean sync of an empty account. The pre-run refresh catches it in the
   token's last week. Web and Android share this.
 - **The account-switch dialog.** While it's open after a new sign-in, the chip can still hold
   the old notice behind the dialog. Any choice clears it.
-- **The demo harness.** It runs with no token and reads the same App Group defaults. If the
-  installed app's session has ended and nobody has signed in since, harness screenshots show
-  the chip too.

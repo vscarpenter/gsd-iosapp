@@ -12,7 +12,8 @@ public struct SyncResult: Equatable, Sendable {
     public var failed = 0
     public var skipped = false       // a concurrent sync was in-flight (dropped)
     public var notSignedIn = false
-    /// The server refused this run's token, so the session is over and the user has to sign in again.
+    /// The server ended the session and nobody has signed in since: this run's token was refused,
+    /// or an earlier refusal left this run no token. The user has to sign in again.
     public var sessionRejected = false
     public var error: String?
 }
@@ -463,13 +464,17 @@ public actor SyncEngine {
         var result = SyncResult()
         let token: String
         do {
-            guard let t = try await tokenProvider() else { result.notSignedIn = true; return result }
+            guard let t = try await tokenProvider() else {
+                result.notSignedIn = true
+                noteEndedSession(into: &result)   // another caller's token read may have met the refusal
+                return result
+            }
             token = t
         } catch {
             // A throwing provider is NOT "signed out" — a session exists but couldn't be validated
             // (expired + refresh unavailable). Surface it; a silent no-op hides a dead session.
             result.error = String("\(error)".prefix(200))
-            noteRefusedRefresh(error, into: &result)
+            noteEndedSession(into: &result)
             return result
         }
 
@@ -551,11 +556,15 @@ public actor SyncEngine {
         var result = SyncResult()
         let token: String
         do {
-            guard let t = try await tokenProvider() else { result.notSignedIn = true; return result }
+            guard let t = try await tokenProvider() else {
+                result.notSignedIn = true
+                noteEndedSession(into: &result)   // as in sync()
+                return result
+            }
             token = t
         } catch {
             result.error = String("\(error)".prefix(200))   // dead session ≠ signed out (see sync())
-            noteRefusedRefresh(error, into: &result)
+            noteEndedSession(into: &result)
             return result
         }
         guard let owner = JWT.userId(token) else {
@@ -795,23 +804,21 @@ public actor SyncEngine {
     /// A 401 is the server refusing this run's token, so the session is over. Only that token is
     /// forgotten: the cursor, the queue, and the tasks wait for the next sign-in. A 403 isn't read
     /// this way. It more likely comes from something in front of the server (web `isSessionRefusal`).
-    /// A sign-in that landed while the request was out stored a newer token. That session isn't over,
-    /// so nothing is marked.
+    ///
+    /// `AuthService` writes the mark as it forgets the token, and only then. A sign-in that landed
+    /// while the request was out stored a newer token, and a sign-out emptied the store. Neither
+    /// is a session the server ended, so neither is marked.
     private func endSessionIfRefused(_ error: Error, token: String, into result: inout SyncResult) {
         guard Self.status(of: error) == 401 else { return }
         forgetRefusedToken(token)
-        guard rawToken() == nil else { return }
-        cursor.markSessionEnded()
-        result.sessionRejected = true
+        noteEndedSession(into: &result)
     }
 
-    /// Near expiry the token provider refreshes first, and `AuthService.refresh` forgets a token that
-    /// refresh refuses, on a 401 or a 403, before it throws. The device is signed out either way, so
-    /// it owes the same notice.
-    private func noteRefusedRefresh(_ error: Error, into result: inout SyncResult) {
-        guard let status = Self.status(of: error), status == 401 || status == 403, rawToken() == nil else { return }
-        cursor.markSessionEnded()
-        result.sessionRejected = true
+    /// Tell the caller when the server has ended the session and nobody has signed in since. Any
+    /// token read can be the one that meets the refusal: this run's, the realtime connection's, or
+    /// a health read's. So a run that finds no token reports it as well.
+    private func noteEndedSession(into result: inout SyncResult) {
+        if rawToken() == nil, cursor.sessionEnded() { result.sessionRejected = true }
     }
 
     /// A step error that must still stop the run before the push: an ended session, a token confirmed

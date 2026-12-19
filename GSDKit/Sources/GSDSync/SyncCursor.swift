@@ -112,7 +112,7 @@ public struct SyncCursor: @unchecked Sendable {
     /// The server refused the last session's token, and no session has started since. It's stored
     /// so the device can still say "sign in again" after a relaunch
     /// (docs/2026-12-19-rejected-session.md).
-    func markSessionEnded() { defaults.set(true, forKey: sessionEndedKey) }
+    public func markSessionEnded() { defaults.set(true, forKey: sessionEndedKey) }
     func sessionEnded() -> Bool { defaults.bool(forKey: sessionEndedKey) }
     func clearSessionEnded() { defaults.removeObject(forKey: sessionEndedKey) }
 
