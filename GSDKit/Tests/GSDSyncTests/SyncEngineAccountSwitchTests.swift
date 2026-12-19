@@ -11,11 +11,15 @@ import GSDStore
 /// (docs/2026-12-19-cursor-follows-account.md), as Android's `OwnerChange.adopt` has it.
 struct SyncEngineAccountSwitchTests {
     /// The account signing in: it confirms `u2`, keeps what the client uploads, and records each
-    /// list request's filter.
+    /// list request's filter and each delete.
     final class NewAccountServer: RequestExecuting, @unchecked Sendable {
         private var records: [String: String] = [:]   // task_id to record id
         private(set) var listFilters: [String] = []
+        private(set) var deletedPaths: [String] = []
         var uploadedIds: [String] { records.keys.sorted() }
+
+        /// A record this account already holds.
+        func hold(_ taskId: String) { records[taskId] = "rec-\(taskId)" }
 
         func execute(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
             func response(_ body: String) -> (Data, HTTPURLResponse) {
@@ -23,6 +27,12 @@ struct SyncEngineAccountSwitchTests {
             }
             if request.url!.path.hasSuffix("/auth-refresh") {
                 return response(#"{"token":"fresh","record":{"id":"u2","email":"e@x"}}"#)
+            }
+            if request.httpMethod == "DELETE" {
+                let path = request.url!.path
+                deletedPaths.append(path)
+                records = records.filter { !path.hasSuffix($0.value) }
+                return (Data(), HTTPURLResponse(url: request.url!, statusCode: 204, httpVersion: nil, headerFields: nil)!)
             }
             if request.httpMethod == "POST" {
                 let body = try JSONSerialization.jsonObject(with: request.httpBody ?? Data()) as? [String: Any]
@@ -48,16 +58,23 @@ struct SyncEngineAccountSwitchTests {
     private struct Stack {
         let engine: SyncEngine
         let tasks: GRDBTaskRepository
+        let queue: GRDBSyncQueueRepository
         let server: NewAccountServer
         let cursor: SyncCursor
         let defaults: UserDefaults
     }
 
     /// A device that last synced as `cursorOwner` (nil for a build that stamped no owner), now holding
-    /// a `u2` token.
-    private func setup(localTasks: [String] = [], cursorOwner: String?) async throws -> Stack {
+    /// a `u2` token. `queuedDeletes` are Trash deletes that the last account never pushed.
+    private func setup(localTasks: [String] = [], cursorOwner: String?,
+                       queuedDeletes: [String] = []) async throws -> Stack {
         let db = try AppDatabase.inMemory()
         let tasks = GRDBTaskRepository(db)
+        let queue = GRDBSyncQueueRepository(db)
+        for id in queuedDeletes {
+            try await queue.enqueue(SyncQueueItem(id: UUID().uuidString, taskId: id, operation: .delete,
+                                                  timestamp: 1_900_000_000_000, payload: nil, status: .pending))
+        }
         for id in localTasks {
             try await tasks.upsert(Task(id: id, title: id, urgent: false, important: false,
                                         createdAt: Date(timeIntervalSince1970: 1),
@@ -69,10 +86,11 @@ struct SyncEngineAccountSwitchTests {
         if let cursorOwner { defaults.set(cursorOwner, forKey: Self.ownerKey) }
         let server = NewAccountServer()
         let engine = SyncEngine(client: PocketBaseClient(baseURL: "https://api.vinny.io", executor: server),
-                                tasks: tasks, queue: GRDBSyncQueueRepository(db), cursor: cursor,
+                                tasks: tasks, queue: queue, cursor: cursor,
                                 deviceId: "dev-A", tokenProvider: { Self.jwt },
                                 now: { Date(timeIntervalSince1970: 2_000_000_000) }, throttleMs: 0)
-        return Stack(engine: engine, tasks: tasks, server: server, cursor: cursor, defaults: defaults)
+        return Stack(engine: engine, tasks: tasks, queue: queue, server: server, cursor: cursor,
+                     defaults: defaults)
     }
 
     @Test func keptTasksSurviveASwitchAfterAServerEndedSession() async throws {
@@ -92,6 +110,36 @@ struct SyncEngineAccountSwitchTests {
         let stack = try await setup(cursorOwner: "u1")
         _ = await stack.engine.pushNow()
         #expect(stack.cursor.load() == nil)
+    }
+
+    // The sign-in drop decides by the cursor, so the cursor is forgotten before it runs. The old
+    // account's queued delete then never reaches the new account, which can hold the same task id.
+    @Test func aDeleteQueuedForTheOldAccountNeverReachesTheNewOne() async throws {
+        let stack = try await setup(cursorOwner: "u1", queuedDeletes: ["x"])
+        stack.server.hold("x")
+        await stack.engine.beginSignIn(previousOwner: "u1")
+        _ = await stack.engine.sync(trigger: .signIn)
+        #expect(stack.server.deletedPaths.isEmpty)
+        #expect(stack.server.uploadedIds == ["x"])
+    }
+
+    @Test func aPushOnlyRunAfterASwitchDropsTheOldAccountsDeletes() async throws {
+        let stack = try await setup(cursorOwner: "u1", queuedDeletes: ["x"])
+        stack.server.hold("x")
+        await stack.engine.beginSignIn(previousOwner: "u1")
+        _ = await stack.engine.pushNow()
+        #expect(stack.server.deletedPaths.isEmpty)
+        #expect(stack.cursor.rememberedDeletes() == ["x"])
+        #expect(try await stack.queue.all().isEmpty)
+    }
+
+    @Test func theSameAccountsQueuedDeleteStillPushes() async throws {
+        let stack = try await setup(cursorOwner: "u2", queuedDeletes: ["x"])
+        stack.server.hold("x")
+        await stack.engine.beginSignIn(previousOwner: "u2")
+        _ = await stack.engine.sync(trigger: .signIn)
+        #expect(stack.server.deletedPaths.count == 1)
+        #expect(stack.server.uploadedIds.isEmpty)
     }
 
     // A rejected token keeps the cursor for its own account, so a queued delete still pushes

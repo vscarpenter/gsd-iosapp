@@ -20,9 +20,10 @@ then the push sent the queued delete. The task left every device.
   (a sync or a push-only drain) does the drop before anything else, so nothing can push those
   deletes first. Every sign-in, including the account-switch paths, goes through that one call.
 - **Only with no cursor.** A rejected token clears only the Keychain token and keeps the cursor,
-  so a re-sign-in after one drops nothing, and its deletes still push. That's today's behavior,
-  and owner decision D-2 owns it. A sign-out clears the cursor, and so does a device that never
-  synced. The one misread: a token rejected before that session's first sync completed leaves no
+  so the same account's re-sign-in after one drops nothing, and its deletes still push. That's
+  today's behavior, and owner decision D-2 owns it. A sign-out clears the cursor, and so does a
+  device that never synced. Since 2026-12-19 another account's sign-in forgets the cursor too, so
+  the old account's deletes are dropped (`2026-12-19-cursor-follows-account.md`). The one misread: a token rejected before that session's first sync completed leaves no
   cursor either, so its queued deletes come back instead of pushing. Android does the same today,
   and nothing is lost.
 - **Once per sign-in, never per sync.** A failed first sync leaves the cursor nil, so a drop inside

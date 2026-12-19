@@ -37,6 +37,8 @@ refuses the second sign-in until the local data is reset.
    beginning, and pushes, which is the path a sign-out followed by a sign-in already took.
 2. **It runs before the sign-in drop.** `dropSignedOutDeletes` decides by the cursor, so after a
    switch it now drops the deletes queued for the old account, as it does after a sign-out.
+   Three tests pin the order, for the full sync, the push-only run, and the same account's
+   return. With the two calls swapped, the old account's delete removed the new account's record.
 3. **A cursor with no stamp is kept.** It came from a build before this one. Forgetting it would
    seed and upload every task on the first sync after the upgrade.
 4. **The app tells the engine who signed in last.** `SessionStore` has kept `gsd.lastOwnerId`

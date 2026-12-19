@@ -722,8 +722,9 @@ public actor SyncEngine {
     /// server. A Trash or Replace delete carries no payload, and its task is remembered so it comes
     /// back when the account lists it. An archive's delete carries the task and is dropped without
     /// being remembered, so the archive stands (rule 6). Runs only with a nil cursor, meaning a
-    /// sign-out or a device that never synced. A rejected token keeps the cursor, so a re-sign-in
-    /// after one drops nothing and its deletes still push (section 7). It runs once per sign-in,
+    /// sign-out, a device that never synced, or a cursor `adopt` forgot because another account
+    /// signed in. A rejected token keeps the cursor, so the same account's re-sign-in after one
+    /// drops nothing and its deletes still push (section 7). It runs once per sign-in,
     /// never per sync, so a failed first sync can't swallow a delete made while signed in.
     func dropSignedOutDeletes() async throws {
         guard cursor.load() == nil else { return }
