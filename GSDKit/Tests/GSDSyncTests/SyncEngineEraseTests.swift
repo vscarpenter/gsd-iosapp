@@ -15,6 +15,10 @@ struct SyncEngineEraseTests {
             if m == "GET" {
                 return (Data(indexJSON.utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
             }
+            if request.url!.path.hasSuffix("/auth-refresh") {   // erase confirms whose token it is first
+                return (Data(#"{"token":"fresh","record":{"id":"u1","email":"e@x"}}"#.utf8),
+                        HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            }
             writes.append((m, request.url!.path))
             return (Data(#"{"id":"rec1","task_id":"t1"}"#.utf8),
                     HTTPURLResponse(url: request.url!, statusCode: m == "DELETE" ? 204 : 200, httpVersion: nil, headerFields: nil)!)

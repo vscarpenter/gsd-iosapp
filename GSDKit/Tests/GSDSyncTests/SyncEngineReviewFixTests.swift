@@ -104,6 +104,10 @@ struct SyncEngineReviewFixTests {
                 let json = #"{"page":1,"perPage":200,"totalItems":2,"totalPages":1,"items":[{"id":"recA","task_id":"a","client_updated_at":"2001-01-01T00:00:00.000Z"},{"id":"recB","task_id":"b","client_updated_at":"2001-01-01T00:00:00.000Z"}]}"#
                 return (Data(json.utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
             }
+            if request.url!.path.hasSuffix("/auth-refresh") {   // erase confirms whose token it is first
+                return (Data(#"{"token":"fresh","record":{"id":"u1","email":"e@x"}}"#.utf8),
+                        HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            }
             deletes.append(request.url!.lastPathComponent)
             return (Data(), HTTPURLResponse(url: request.url!, statusCode: 204, httpVersion: nil, headerFields: nil)!)
         }

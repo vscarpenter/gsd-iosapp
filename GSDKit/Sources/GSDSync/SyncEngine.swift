@@ -492,7 +492,6 @@ public actor SyncEngine {
                                                                  backfillingFrom: backfill ? cursor.storedVersion() : nil,
                                                                  owner: owner)
             try fence(owner)
-            if backfill { cursor.markBackfilled() }
             // Tasks deleted while signed out come back before the push, so it never sees them. A step
             // that fails forgets nothing (rule 5), and it mustn't hold back the user's own edits, so
             // it's logged and the run goes on to the push, as web does, unless it ends the run.
@@ -507,6 +506,10 @@ public actor SyncEngine {
             result.deleted = try await reconcileDeletions(token: token, owner: owner)    // destructive — last
             try fence(owner)                                               // sign-out cleared the cursor; keep it clear
             cursor.advance(maxApplied: maxApplied)
+            // The full pull is spent only by a run that finished. A refused token lists as an empty
+            // account, and that run can't get this far: with rows to repair, reconcile asks
+            // auth-refresh and stops. Stamped after the pull, a guest's empty listing spent it.
+            if backfill { cursor.markBackfilled() }
             await record(trigger: trigger, result: result, conflicts: conflicts, start: start)
         } catch is StaleSyncSession {
             result.notSignedIn = true   // the session ended, so there's no sync outcome to report or record
@@ -566,6 +569,8 @@ public actor SyncEngine {
     /// fresh index, then clear the local queue so no stale pending op can resurrect a task after the
     /// App wipes local. Direct deletes (not via the queue) avoid a create-then-delete orphan race and
     /// give an honest success/failure the caller checks BEFORE clearing local. Signed-out → no-op.
+    /// A refused token lists as an empty account, so the token is confirmed before the listing is
+    /// trusted (docs/2026-12-19-guest-listing.md).
     public func eraseAllRemote() async -> SyncResult {
         guard !isSyncing else { return SyncResult(skipped: true) }
         isSyncing = true; isErasing = true
@@ -583,12 +588,16 @@ public actor SyncEngine {
             result.error = String("\(error)".prefix(200))
             return result
         }
-        guard JWT.userId(token) != nil else {
+        guard let owner = JWT.userId(token) else {
             result.error = "Could not derive owner from auth token"; return result
         }
         let start = now()
         do {
             let index = try await client.remoteIndex(token: token)
+            // A refused token lists as an empty account, and the App wipes the device on a clean
+            // result. Only auth-refresh tells the two apart, so it's asked before the listing is
+            // trusted and before the first delete.
+            try await confirmIdentity(token: token, owner: owner)
             for (_, ref) in index {
                 try await client.deleteTask(recordId: ref.recordId, token: token)
                 result.pushed += 1

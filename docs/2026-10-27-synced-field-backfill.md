@@ -35,7 +35,9 @@ fields survive and the missing field lands. The cursor stays set during that pul
 so the first-sign-in seed does not run. The seed would have pushed every local
 row with the field still empty and cleared the server's placement.
 
-`advance` and `markBackfilled` stamp the version, and `clear` forgets it. A fresh
+`advance` and `markBackfilled` stamp the version, and `clear` forgets it. Since
+2026-12-19 a run stamps it when it finishes, and no longer right after the pull
+(`2026-12-19-guest-listing.md`). A fresh
 install has no cursor and nothing to backfill. Ordinary pulls keep the
 strictly-newer rule, and push is unchanged.
 
