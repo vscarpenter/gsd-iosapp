@@ -1,5 +1,6 @@
 import Testing
 import Foundation
+import GRDB
 import GSDModel
 @testable import GSDStore
 
@@ -90,31 +91,19 @@ struct TaskStoreLoadStateTests {
         #expect(try await store.hasStoredTasks() == false)
     }
 
-    /// A task repository whose reads fail.
-    private struct UnreadableRepository: TaskRepository {
-        struct ReadFailed: Error {}
-        func upsert(_ task: Task) async throws {}
-        func fetchAll() async throws -> [Task] { throw ReadFailed() }
-        func fetch(id: String) async throws -> Task? { throw ReadFailed() }
-        func setNotifyBeforeIfNull(id: String, value: Int) async throws {}
-        func restampIfUnchanged(id: String, from: Date, to: Date) async throws -> Bool { false }
-        func delete(id: String) async throws {}
-        func replaceAll(_ tasks: [Task]) async throws {}
-        func replaceAll(_ tasks: [Task], queueing items: [SyncQueueItem], deletingLeftOut makeDelete: @Sendable (String) -> SyncQueueItem) async throws {}
-        func observeAll() -> AsyncThrowingStream<[Task], Error> { AsyncThrowingStream { $0.finish() } }
-    }
-
     // The caller accepts a new account when the device holds no tasks. A read that failed must not
-    // answer "none": it throws, and the caller treats that as "has tasks".
+    // answer "none": it throws, and the caller treats that as "has tasks". The read fails here
+    // because the table is gone, so the test needs no hand-written repository.
     @Test func aFailedReadThrowsAndNeverSaysNone() async throws {
         let db = try AppDatabase.inMemory()
         let store = TaskStore(
-            repository: UnreadableRepository(),
+            repository: GRDBTaskRepository(db),
             smartViewRepository: GRDBSmartViewRepository(db),
             archiveRepository: GRDBArchiveRepository(db),
             trashRepository: GRDBTrashRepository(db),
             defaults: UserDefaults(suiteName: "test-\(UUID().uuidString)")!
         )
-        await #expect(throws: UnreadableRepository.ReadFailed.self) { try await store.hasStoredTasks() }
+        try await db.writer.write { try $0.execute(sql: "DROP TABLE tasks") }
+        await #expect(throws: (any Error).self) { try await store.hasStoredTasks() }
     }
 }
