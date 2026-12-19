@@ -125,4 +125,46 @@ extension SyncCursorTests {
         #expect(cursor.storedVersion() == 2)
         #expect(cursor.needsBackfill())
     }
+
+    // The cursor belongs to one account (docs/2026-12-19-cursor-follows-account.md).
+
+    @Test func aCursorStampedForAnotherAccountIsForgotten() {
+        let cursor = SyncCursor(defaults: freshDefaults())
+        cursor.adopt(owner: "u1")
+        cursor.advance(maxApplied: Date(timeIntervalSince1970: 1_000_000_000))
+        cursor.adopt(owner: "u2")
+        #expect(cursor.load() == nil)
+        #expect(!cursor.needsBackfill())   // forgotten as sign-out forgets it: the contract version stays
+    }
+
+    @Test func theSameAccountKeepsItsCursor() {
+        let cursor = SyncCursor(defaults: freshDefaults())
+        cursor.adopt(owner: "u1")
+        cursor.advance(maxApplied: Date(timeIntervalSince1970: 1_000_000_000))
+        cursor.adopt(owner: "u1")
+        #expect(cursor.load() != nil)
+    }
+
+    /// A build from before the stamp left a cursor with no owner. It stays, or the upgrade would
+    /// seed and upload every task again. The account that adopts it owns it from then on.
+    @Test func anUnstampedCursorIsKeptAndStamped() {
+        let cursor = SyncCursor(defaults: freshDefaults())
+        cursor.advance(maxApplied: Date(timeIntervalSince1970: 1_000_000_000))
+        cursor.adopt(owner: "u1")
+        #expect(cursor.load() != nil)
+        cursor.adopt(owner: "u2")
+        #expect(cursor.load() == nil)
+    }
+
+    /// Sign-out forgets the cursor and keeps the owner, so the same account's next cursor isn't
+    /// mistaken for another's.
+    @Test func signOutThenTheSameAccountKeepsItsNextCursor() {
+        let cursor = SyncCursor(defaults: freshDefaults())
+        cursor.adopt(owner: "u1")
+        cursor.clear()
+        cursor.adopt(owner: "u1")
+        cursor.advance(maxApplied: Date(timeIntervalSince1970: 1_000_000_000))
+        cursor.adopt(owner: "u1")
+        #expect(cursor.load() != nil)
+    }
 }

@@ -75,7 +75,7 @@ final class SessionStore {
         inProgress = true; lastError = nil
         defer { inProgress = false }
         // Before the token exists, so no sync or push can run ahead of the sign-in drop.
-        await coordinator?.beginSignIn()
+        await coordinator?.beginSignIn(previousOwner: UserDefaults.standard.string(forKey: lastOwnerKey))
         do {
             let result = try await auth.signIn(provider: provider)
             email = result.record.email

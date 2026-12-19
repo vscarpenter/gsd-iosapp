@@ -7,7 +7,8 @@ import GSDStore   // AppGroupDefaults
 /// completeness; LWW still resolves on `client_updated_at`). Client-side it's only parsed back
 /// to a `Date` or sent as the server-side filter value (the server does the comparison) — no
 /// client code relies on string ordering. `nil` ⇒ never synced (triggers the first-sign-in
-/// seed). Cleared on sign-out; the contract version survives it. A legacy CLIENT-time cursor (`gsd.sync.lastSyncAt`) migrates on
+/// seed). Cleared on sign-out and when another account adopts it; the contract version survives
+/// both. A legacy CLIENT-time cursor (`gsd.sync.lastSyncAt`) migrates on
 /// read with a 24 h rewind (old client stamps are usually near server time; re-pulls are
 /// idempotent via the LWW equal-ms no-op) and is retired on the first advance.
 // @unchecked Sendable: the engine (an actor) holds this as a dependency and the App constructs
@@ -19,6 +20,7 @@ public struct SyncCursor: @unchecked Sendable {
     private let legacyKey = "gsd.sync.lastSyncAt"
     private let versionKey = "gsd.sync.contractVersion"
     private let signInDropKey = "gsd.sync.signInDropOwed"
+    private let ownerKey = "gsd.sync.cursorOwner"
 
     /// The pull contract this build speaks, numbered like the web's `PULL_CURSOR_VERSION` so
     /// the two histories read the same. Bump it when a build is the first to read a newly
@@ -64,6 +66,25 @@ public struct SyncCursor: @unchecked Sendable {
     func clear() {
         defaults.removeObject(forKey: key)
         defaults.removeObject(forKey: legacyKey)
+    }
+
+    /// The cursor belongs to one account. A session the server ends skips sign-out's `clear()`, so the
+    /// next account to sign in would inherit it: no first-sync seed, older records never pulled, and
+    /// reconcile deleting every kept task the new account doesn't list. A cursor stamped for another
+    /// account is forgotten here instead, as sign-out forgets it. One with no stamp came from a
+    /// build before this, and it stays, or the upgrade would seed and upload every task again.
+    /// Android `OwnerChange.adopt` (docs/2026-12-19-cursor-follows-account.md).
+    func adopt(owner: String) {
+        if let stamped = defaults.string(forKey: ownerKey), stamped != owner { clear() }
+        defaults.set(owner, forKey: ownerKey)
+    }
+
+    /// A cursor with no stamp takes the owner the app remembers from before this sign-in, so the
+    /// run that follows can tell a switch from a return. A stamp is the engine's own record and is
+    /// never replaced here.
+    func claimIfUnstamped(for owner: String) {
+        guard defaults.string(forKey: ownerKey) == nil else { return }
+        defaults.set(owner, forKey: ownerKey)
     }
 
     // MARK: Resurrect on sight (spec-resurrect-on-sight.md, section 5)

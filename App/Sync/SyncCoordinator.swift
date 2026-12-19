@@ -61,8 +61,9 @@ final class SyncCoordinator {
 
     /// The user is starting to sign in, and no token exists yet. The engine's next run, whatever
     /// triggers it, drops the deletes queued while signed out before anything else (resurrect on
-    /// sight, spec section 5).
-    func beginSignIn() async { await engine.beginSignIn() }
+    /// sight, spec section 5). `previousOwner` lets a cursor from an older build learn whose it is
+    /// (docs/2026-12-19-cursor-follows-account.md).
+    func beginSignIn(previousOwner: String?) async { await engine.beginSignIn(previousOwner: previousOwner) }
 
     /// Shared bring-up for launch and foreground-return (kept in one place so the two entry points
     /// never diverge in which subsystems they spin up). Cadence/SSE cancel-and-restart; reachability
