@@ -37,8 +37,8 @@ The app keeps one fact: the account it has accepted for the tasks on this device
 user picks "Keep my tasks" or "Start fresh". Sign-out keeps it, which is how the next sign-in
 knows the account changed.
 
-The engine now reads that fact before every run. A token for any other account sends nothing and
-writes nothing:
+The engine now reads that fact before every run. As any other account, it uploads nothing,
+deletes nothing, and writes nothing to this device:
 
 - **A sync, a push, a replace flush:** the run returns at once with `awaitingAccountChoice`. It
   also sets `notSignedIn`, so a caller that doesn't know the new flag reads "no session" and
@@ -99,6 +99,9 @@ with the dialog up, and check that nothing uploads.
 
 ## Not in this change
 
+- The realtime connection still opens while the choice is pending, and the token can still be
+  refreshed. Both talk to the server as the new account. Neither carries a task, and the engine
+  drops every event that arrives.
 - The Share Extension pushes a captured task straight to the server with the stored token. A
   capture made while the dialog is up goes to the new account. It's one new task, not the
   device's existing ones.
