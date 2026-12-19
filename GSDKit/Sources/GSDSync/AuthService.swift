@@ -118,7 +118,8 @@ public struct AuthService: Sendable {
     /// refuses the token itself, with a 401. A transient network or server failure must not sign
     /// the user out (offline-first: airplane mode during a refresh is routine, not a session loss).
     /// A 403 counts as transient too: PocketBase answers a refused token with a 401, so a 403 more
-    /// likely comes from something in front of the server (the web's `refreshAuthOutcome` rule).
+    /// likely comes from something in front of the server. The web's `refreshAuthOutcome` keeps the
+    /// token on a 403 as well, though it stops that run.
     ///
     /// The session can change while the request is out: a sign-out, another account's sign-in, or
     /// a second refresh of the same session that answers first. The answer belongs to the token it

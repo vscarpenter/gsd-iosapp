@@ -72,7 +72,8 @@ The refresh call follows the same rule. `AuthService.refresh` used to forget the
 or a 403. It now forgets it on a 401 only, as the web does (`refreshAuthOutcome` in
 `lib/sync/pb-auth.ts`). A 403 answered to a refresh is treated like a failed request: the stored
 token is used while it still has life left, and the next token read tries the refresh again.
-Android gets the same rule in its own change.
+Android gets the same rule in its own change. The web differs in one detail: it keeps the token
+on a 403 too, and it stops that run.
 
 Account deletion keeps its own rule. A 401 or a 403 there still reads as a session that can't
 delete anything, and the user is asked to sign in again.
