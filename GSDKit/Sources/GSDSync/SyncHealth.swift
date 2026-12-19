@@ -2,7 +2,9 @@ import Foundation
 
 /// Non-alarming, actionable sync health (§7.7). Pure: the coordinator computes the primitives
 /// (oldest-pending timestamp, failed count, token expiry, reachability) and this maps them to a
-/// single user-facing level + message. Priority order: offline → expired token → failed → stale → ok.
+/// single user-facing level + message. Priority order: session ended → offline → expired token →
+/// failed → stale → ok. A session the server ended comes first: no other message's advice can work
+/// until the user signs in again, online or not.
 /// The expired token outranks failed/stale because those messages say "tap Sync Now" — which can't
 /// succeed without a live session; "sign in again" is the root-cause action.
 public struct SyncHealth: Equatable, Sendable {
@@ -12,8 +14,12 @@ public struct SyncHealth: Equatable, Sendable {
     public init(level: Level, message: String?) { self.level = level; self.message = message }
 
     public static func evaluate(oldestPendingMs: Int?, failedCount: Int, tokenExpiry: Date?,
-                                online: Bool, now: Date,
+                                online: Bool, now: Date, sessionEnded: Bool = false,
                                 staleThresholdSeconds: TimeInterval = 3600) -> SyncHealth {
+        if sessionEnded {
+            return SyncHealth(level: .warning,
+                              message: String(localized: "Your session ended. Sign in again to keep syncing."))
+        }
         if !online {
             return SyncHealth(level: .warning,
                               message: String(localized: "You're offline — changes will sync when you reconnect."))

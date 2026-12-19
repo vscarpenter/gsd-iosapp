@@ -41,6 +41,13 @@ struct SyncHealthTests {
         #expect(h.level == .ok)
     }
 
+    // No other message's advice can work until the user signs in again, so this one comes first.
+    @Test func anEndedSessionOutranksEveryOtherWarning() {
+        let h = SyncHealth.evaluate(oldestPendingMs: 1, failedCount: 3, tokenExpiry: now.addingTimeInterval(-10),
+                                    online: false, now: now, sessionEnded: true)
+        #expect(h == SyncHealth(level: .warning, message: "Your session ended. Sign in again to keep syncing."))
+    }
+
     @Test func warnsWhenTokenExpired() {
         let h = SyncHealth.evaluate(oldestPendingMs: nil, failedCount: 0, tokenExpiry: now.addingTimeInterval(-10),
                                     online: true, now: now)

@@ -21,6 +21,7 @@ public struct SyncCursor: @unchecked Sendable {
     private let versionKey = "gsd.sync.contractVersion"
     private let signInDropKey = "gsd.sync.signInDropOwed"
     private let ownerKey = "gsd.sync.cursorOwner"
+    private let sessionEndedKey = "gsd.sync.sessionEnded"
 
     /// The pull contract this build speaks, numbered like the web's `PULL_CURSOR_VERSION` so
     /// the two histories read the same. Bump it when a build is the first to read a newly
@@ -107,6 +108,13 @@ public struct SyncCursor: @unchecked Sendable {
     func markSignInDropOwed() { defaults.set(true, forKey: signInDropKey) }
     func signInDropOwed() -> Bool { defaults.bool(forKey: signInDropKey) }
     func clearSignInDropOwed() { defaults.removeObject(forKey: signInDropKey) }
+
+    /// The server refused the last session's token, and no session has started since. It's stored
+    /// so the device can still say "sign in again" after a relaunch
+    /// (docs/2026-12-19-rejected-session.md).
+    func markSessionEnded() { defaults.set(true, forKey: sessionEndedKey) }
+    func sessionEnded() -> Bool { defaults.bool(forKey: sessionEndedKey) }
+    func clearSessionEnded() { defaults.removeObject(forKey: sessionEndedKey) }
 
     private func saveRemembered(_ ids: Set<String>) {
         if ids.isEmpty { defaults.removeObject(forKey: AppGroupDefaults.Key.resurrectOnSight) }

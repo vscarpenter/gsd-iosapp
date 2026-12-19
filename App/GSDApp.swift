@@ -102,6 +102,7 @@ struct GSDApp: App {
             deviceId: DeviceIdentity.current(nameProvider: { deviceName }).deviceId,
             tokenProvider: { try await authService.validToken() },
             rawToken: { tokenStore.load() },   // health-only: lets an expired session say so
+            forgetRefusedToken: { authService.forget(refusedToken: $0) },   // a 401 ends the session
             history: historyRepo,
             reminders: scheduler)              // reconcile cancels as it removes a task
         _syncEngine = State(initialValue: syncEngine)

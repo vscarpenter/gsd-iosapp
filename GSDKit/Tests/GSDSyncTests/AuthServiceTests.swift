@@ -163,6 +163,15 @@ struct AuthServiceTests {
         #expect(store.token != nil)        // kept so health can report "session expired — sign in again"
     }
 
+    @Test func forgettingARefusedTokenClearsOnlyThatToken() throws {
+        let store = InMemoryTokenStore("refused")
+        let service = try makeService(presenter: FakePresenter(.failure(AuthError.cancelled)), store: store, exec: FakeExecutor())
+        service.forget(refusedToken: "an-older-token")
+        #expect(store.token == "refused")
+        service.forget(refusedToken: "refused")
+        #expect(store.token == nil)
+    }
+
     @Test func signOutClearsToken() {
         let store = InMemoryTokenStore("tok")
         refreshService(store: store, exec: FakeExecutor(), now: Date(timeIntervalSince1970: 0)).signOut()

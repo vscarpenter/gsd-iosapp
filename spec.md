@@ -619,6 +619,7 @@ Push algorithm:
 
 - **Sync history:** record each sync attempt — `{ id, timestamp, status: success|error|conflict|partial, pushedCount, pulledCount, conflictsResolved, failedCount?, errorMessage?, duration?, deviceId, triggeredBy: user|auto }`. Surface recent history (default page size ~50) in a Sync History screen; show summary stats (total syncs, successes, pushed, pulled).
 - **Health monitoring:** periodically check for stale queue items (> 1 hour old), failed items, token expiry, and reachability; surface a non-alarming status indicator and actionable messaging.
+- **A session the server ends:** a 401 on a sync run forgets that token and keeps the cursor, the queue, and the tasks. The status indicator and Settings say "Your session ended. Sign in again to keep syncing." until someone signs in or out, across relaunches. A 403 keeps the session (`docs/2026-12-19-rejected-session.md`).
 - **Status surface:** a sync status indicator (idle / syncing / pending count / error) in the UI, plus pull-to-refresh to trigger a manual sync.
 
 ### 7.8 Device identity

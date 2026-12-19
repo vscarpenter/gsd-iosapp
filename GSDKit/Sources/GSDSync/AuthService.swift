@@ -40,6 +40,13 @@ public struct AuthService: Sendable {
 
     public func signOut() { tokenStore.clear() }
 
+    /// Forget a token the server refused, so the device reads as signed out and Settings offers
+    /// sign-in again. Only that token goes: a sign-in may have stored a newer one while the refusal
+    /// was on its way (web `forgetRefusedToken`).
+    public func forget(refusedToken: String) {
+        if tokenStore.load() == refusedToken { tokenStore.clear() }
+    }
+
     /// The signed-in PocketBase user id from the STORED token (no validation, no refresh) —
     /// the App's account-switch guard records this as the last-known owner. nil when signed
     /// out or the token is unparseable.
