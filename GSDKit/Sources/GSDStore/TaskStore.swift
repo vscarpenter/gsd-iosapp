@@ -1051,7 +1051,9 @@ public final class TaskStore {
             // record later and POST it back. The same write clears them (I3). It also reads which tasks
             // are left out, so a task saved after this point is deleted like the rest.
             let items = stamped.map { Self.makeQueueItem($0.id, .update, payload: $0, at: now) }
-            try await repository.replaceAll(stamped, queueing: items, deletingLeftOut: { id in
+            // A task the backup lists but the parse skipped isn't left out, so it keeps its row.
+            try await repository.replaceAll(stamped, queueing: items, sparing: result.skippedTaskIDs,
+                                            deletingLeftOut: { id in
                 Self.makeQueueItem(id, .delete, payload: nil, at: now)
             })
             onMutation?()

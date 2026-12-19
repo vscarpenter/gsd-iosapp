@@ -75,7 +75,7 @@ struct TaskStoreDataTests {
         }
         func delete(id: String) async throws { try await base.delete(id: id) }
         func replaceAll(_ tasks: [Task]) async throws { throw Refused() }
-        func replaceAll(_ tasks: [Task], queueing items: [SyncQueueItem], deletingLeftOut makeDelete: @Sendable (String) -> SyncQueueItem) async throws {
+        func replaceAll(_ tasks: [Task], queueing items: [SyncQueueItem], sparing spared: Set<String>, deletingLeftOut makeDelete: @Sendable (String) -> SyncQueueItem) async throws {
             throw Refused()
         }
         func observeAll() -> AsyncThrowingStream<[Task], Error> { base.observeAll() }
@@ -95,9 +95,9 @@ struct TaskStoreDataTests {
         }
         func delete(id: String) async throws { try await base.delete(id: id) }
         func replaceAll(_ tasks: [Task]) async throws { try await base.replaceAll(tasks) }
-        func replaceAll(_ tasks: [Task], queueing items: [SyncQueueItem], deletingLeftOut makeDelete: @Sendable (String) -> SyncQueueItem) async throws {
+        func replaceAll(_ tasks: [Task], queueing items: [SyncQueueItem], sparing spared: Set<String>, deletingLeftOut makeDelete: @Sendable (String) -> SyncQueueItem) async throws {
             try await base.upsert(pulled)
-            try await base.replaceAll(tasks, queueing: items, deletingLeftOut: makeDelete)
+            try await base.replaceAll(tasks, queueing: items, sparing: spared, deletingLeftOut: makeDelete)
         }
         func observeAll() -> AsyncThrowingStream<[Task], Error> { base.observeAll() }
     }

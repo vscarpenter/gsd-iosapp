@@ -31,7 +31,7 @@ struct TaskStoreObserverRetryTests {
         func restampIfUnchanged(id: String, from: Date, to: Date) async throws -> Bool { false }
         func delete(id: String) async throws {}
         func replaceAll(_ tasks: [Task]) async throws {}
-        func replaceAll(_ tasks: [Task], queueing items: [SyncQueueItem], deletingLeftOut makeDelete: @Sendable (String) -> SyncQueueItem) async throws {}
+        func replaceAll(_ tasks: [Task], queueing items: [SyncQueueItem], sparing spared: Set<String>, deletingLeftOut makeDelete: @Sendable (String) -> SyncQueueItem) async throws {}
     }
 
     @Test func observerRecoversAfterAThrownStream() async throws {

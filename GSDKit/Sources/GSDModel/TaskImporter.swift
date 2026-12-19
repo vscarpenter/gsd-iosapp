@@ -16,6 +16,9 @@ public enum ImportError: Error, Equatable {
 public struct ImportResult: Equatable, Sendable {
     public let tasks: [Task]
     public let skipped: Int
+    /// Ids of live tasks the backup lists but the parse skipped. A Replace must not read such a
+    /// task as left out of the backup and delete it.
+    public let skippedTaskIDs: Set<String>
     public let archivedTasks: [ArchivedTask]?
     public let deletedTasks: [ArchivedTask]?
     public let smartViews: [SmartViewWire]?
@@ -24,6 +27,7 @@ public struct ImportResult: Equatable, Sendable {
     public let pinnedSmartViewIds: [String]?
 
     public init(tasks: [Task], skipped: Int,
+                skippedTaskIDs: Set<String> = [],
                 archivedTasks: [ArchivedTask]? = nil,
                 deletedTasks: [ArchivedTask]? = nil,
                 smartViews: [SmartViewWire]? = nil,
@@ -32,6 +36,7 @@ public struct ImportResult: Equatable, Sendable {
                 pinnedSmartViewIds: [String]? = nil) {
         self.tasks = tasks
         self.skipped = skipped
+        self.skippedTaskIDs = skippedTaskIDs
         self.archivedTasks = archivedTasks
         self.deletedTasks = deletedTasks
         self.smartViews = smartViews
@@ -41,7 +46,7 @@ public struct ImportResult: Equatable, Sendable {
     }
 
     public static func == (a: ImportResult, b: ImportResult) -> Bool {
-        a.tasks == b.tasks && a.skipped == b.skipped
+        a.tasks == b.tasks && a.skipped == b.skipped && a.skippedTaskIDs == b.skippedTaskIDs
             && a.archivedTasks == b.archivedTasks && a.deletedTasks == b.deletedTasks
             && a.smartViews == b.smartViews && a.notificationSettings == b.notificationSettings
             && a.archiveSettings?.autoEnabled == b.archiveSettings?.autoEnabled
@@ -90,6 +95,7 @@ public enum TaskImporter {
             return t
         }
         return ImportResult(tasks: remapped, skipped: parsed.skipped,
+                            skippedTaskIDs: parsed.skippedTaskIDs,
                             archivedTasks: parsed.archivedTasks, deletedTasks: parsed.deletedTasks,
                             smartViews: parsed.smartViews,
                             notificationSettings: parsed.notificationSettings,
@@ -124,6 +130,7 @@ public enum TaskImporter {
 
         var tasks: [Task] = []
         var skipped = 0
+        var skippedTaskIDs: Set<String> = []
         for raw in envelope.tasks {
             // Imported files are untrusted: a task must satisfy the same `TaskValidator`
             // invariants every other write path enforces (else import becomes a back door
@@ -132,6 +139,7 @@ public enum TaskImporter {
                 tasks.append(task)
             } else {
                 skipped += 1
+                if let id = raw.id { skippedTaskIDs.insert(id) }
             }
         }
         // Companion stores are restored directly by the store, so validate their tasks
@@ -150,6 +158,7 @@ public enum TaskImporter {
         let (views, droppedViewIDs) = admittedSmartViews(envelope.smartViews, skipped: &skipped)
         return ImportResult(
             tasks: tasks, skipped: skipped,
+            skippedTaskIDs: skippedTaskIDs,
             archivedTasks: archived,
             deletedTasks: deleted,
             smartViews: views,
@@ -209,8 +218,12 @@ public enum TaskImporter {
     /// only a structurally-broken task (wrong value type) yields `nil`.
     private struct LenientTask: Decodable {
         let decoded: Task?
+        /// Read on its own, so a task that doesn't decode still says which id the backup listed.
+        let id: String?
+        private enum IDKey: String, CodingKey { case id }
         init(from decoder: Decoder) throws {
             decoded = try? Task(from: decoder)
+            id = decoded?.id ?? (try? decoder.container(keyedBy: IDKey.self).decode(String.self, forKey: .id))
         }
     }
 }

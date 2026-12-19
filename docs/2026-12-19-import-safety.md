@@ -1,0 +1,77 @@
+# An import never takes a task the user still has
+
+Branch: `fix/import-safety`, from `e41dfad`. Found in the 2026-12-19 four-surface parity review
+(items I2 and I3 in the workspace plan `plans/2026-12-19-parity-tail.md`). The backup envelope
+doesn't change.
+
+## Bug 1: a Merge pulled live tasks back into the archive or trash
+
+`GRDBArchiveRepository.archive(_:at:)` and `GRDBTrashRepository.trash(_:at:)` each save their row
+and delete the live task with the same id, in one write. That's right when the user archives or
+deletes a task. The import called the same methods for every archive and trash row in a backup,
+with no check on what the device held.
+
+A backup is older than the device restoring it. So this sequence lost work:
+
+1. Archive task A, then export a backup.
+2. Restore A from the archive and edit it.
+3. Merge-import the backup.
+
+The import archived A again, with the backup's old content, and deleted the edited live copy. The
+server still held A, so other devices kept showing it. The same import overwrote the device's own
+archive and trash rows, which reset a trashed task's 30-day clock to the backup's stamp. It also
+let a backup task keep an id that already sat in the archive or trash, so one id lived in two
+tables.
+
+### The rule
+
+An id lives in one lifecycle table: live, archive, or trash. These are the web's rules from
+ADR 0013 and ADR 0015 (`applyTasks`, `applyArchivedTasks`, and `applyTrashedTasks` in
+`lib/tasks/import-export.ts`):
+
+- **The live copy wins.** A backup's archive or trash row is skipped when its id is live. Under
+  Replace, "live" is what the backup itself restored, so a backup that lists one id as both live
+  and archived restores it live.
+- **Under Merge, the device's own row wins next.** A backup's archive row is skipped when the id
+  is already archived or trashed here. A trash row is skipped when the id is already trashed or
+  archived here.
+- **Under Merge, an archived or trashed id is taken.** A backup task that collides with one gets
+  a new id, as a collision with a live task always did.
+- **A Replace removes an archive or trash row for an id it restores as live.** This matters for
+  a backup from before archive and trash travelled, which leaves both stores in place.
+
+## Bug 2: a Replace deleted a task the backup listed
+
+Replace deletes the tasks a backup leaves out, here and on the server. The importer skips a task
+that fails `TaskValidator` or doesn't decode, and counted it. The replace then saw an existing
+task with that id as left out, deleted the row, and queued a server delete.
+
+The device can hold a row its own validator rejects, because a pull stores what the server sends.
+So a user's own backup could delete their task on every device.
+
+### The rule
+
+"Left out" means absent from the file. `ImportResult.skippedTaskIDs` carries the ids the backup
+lists and the parse skipped, read on their own so a row that doesn't decode still names its
+task. `replaceAll(_:queueing:sparing:deletingLeftOut:)` leaves those rows and their queue rows
+exactly as they are, inside the same single write. A skipped task with no row here stays
+skipped. A task absent from the backup is still deleted. The skipped count the UI shows is
+unchanged.
+
+## Evidence
+
+- `ImportLifecycleTests`: 11 of its 12 tests failed on `main`, each with the loss it names. The
+  twelfth is a control (a Merge still adds rows the device doesn't have).
+- `ImportSkippedTaskTests`: five of its seven tests failed on `main`. The other two are controls.
+- `swift test` passes: 300 store tests, and the other four targets unchanged. The cross-platform
+  fixture tests pass untouched.
+
+## Not in this change
+
+- **Archive and trash rows the parse skips.** A Replace still drops an existing archive or trash
+  row when the backup lists it and the row fails validation. That loss stays on the device,
+  because neither store syncs. It wants the same rule.
+- **Settings on Merge.** iOS applies a backup's settings under Merge; web and Android apply them
+  under Replace only. That's decision D3 in the workspace plan.
+- **Android.** It replaces the device's archive or trash row on a Merge collision and has a test
+  pinning that (decision D2). Its Replace has Bug 2 as well, fixed on its own branch.
