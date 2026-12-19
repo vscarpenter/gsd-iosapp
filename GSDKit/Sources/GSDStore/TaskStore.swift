@@ -1123,11 +1123,13 @@ public final class TaskStore {
     private func restoreLifecycleStores(_ result: ImportResult, mode: ImportMode) async throws {
         let liveIDs = Set(try await repository.fetchAll().map(\.id))
         if mode == .replace { try await clearTombstones(of: liveIDs) }
+        // A skipped task's only copy can sit in the archive or trash. Replace keeps it there too.
+        let spared = result.skippedTaskIDs
         if let archived = result.archivedTasks {
-            try await restoreArchive(archived, mode: mode, liveIDs: liveIDs)
+            try await restoreArchive(archived, mode: mode, liveIDs: liveIDs, sparing: spared)
         }
         if let trashed = result.deletedTasks {
-            try await restoreTrash(trashed, mode: mode, liveIDs: liveIDs)
+            try await restoreTrash(trashed, mode: mode, liveIDs: liveIDs, sparing: spared)
         }
     }
 
@@ -1142,9 +1144,10 @@ public final class TaskStore {
         }
     }
 
-    private func restoreArchive(_ archived: [ArchivedTask], mode: ImportMode, liveIDs: Set<String>) async throws {
+    private func restoreArchive(_ archived: [ArchivedTask], mode: ImportMode, liveIDs: Set<String>,
+                                sparing: Set<String>) async throws {
         if mode == .replace {
-            for existing in try await archiveRepository.fetchAll() {
+            for existing in try await archiveRepository.fetchAll() where !sparing.contains(existing.id) {
                 try await archiveRepository.deletePermanently(id: existing.id)
             }
         }
@@ -1157,9 +1160,10 @@ public final class TaskStore {
         }
     }
 
-    private func restoreTrash(_ trashed: [ArchivedTask], mode: ImportMode, liveIDs: Set<String>) async throws {
+    private func restoreTrash(_ trashed: [ArchivedTask], mode: ImportMode, liveIDs: Set<String>,
+                              sparing: Set<String>) async throws {
         if mode == .replace {
-            for existing in try await trashRepository.fetchAll() {
+            for existing in try await trashRepository.fetchAll() where !sparing.contains(existing.id) {
                 try await trashRepository.deleteForever(id: existing.id)
             }
         }

@@ -16,8 +16,9 @@ public enum ImportError: Error, Equatable {
 public struct ImportResult: Equatable, Sendable {
     public let tasks: [Task]
     public let skipped: Int
-    /// Ids of live tasks the backup lists but the parse skipped. A Replace must not read such a
-    /// task as left out of the backup and delete it.
+    /// Ids of tasks the backup lists, as live, archived, or trashed, but the parse skipped. A
+    /// Replace must not read such a task as left out of the backup and delete this device's copy,
+    /// whichever table holds it.
     public let skippedTaskIDs: Set<String>
     public let archivedTasks: [ArchivedTask]?
     public let deletedTasks: [ArchivedTask]?
@@ -148,6 +149,7 @@ public enum TaskImporter {
             rows?.compactMap { raw in
                 guard let row = raw.decoded, (try? TaskValidator.validate(row.task)) != nil else {
                     skipped += 1
+                    if let id = raw.id { skippedTaskIDs.insert(id) }   // the backup lists it here too
                     return nil
                 }
                 return row
@@ -211,7 +213,13 @@ public enum TaskImporter {
     /// Per-row isolation for an archived/trashed entry, mirroring `LenientTask`.
     private struct LenientArchived: Decodable {
         let decoded: ArchivedTask?
-        init(from decoder: Decoder) throws { decoded = try? ArchivedTask(from: decoder) }
+        /// Read on its own, as `LenientTask.id` is.
+        let id: String?
+        private enum IDKey: String, CodingKey { case id }
+        init(from decoder: Decoder) throws {
+            decoded = try? ArchivedTask(from: decoder)
+            id = decoded?.task.id ?? (try? decoder.container(keyedBy: IDKey.self).decode(String.self, forKey: .id))
+        }
     }
     /// Wraps a per-task decode attempt. `Task` already defaults its optional fields and
     /// `Codable` ignores unknown keys, so a missing-key or extra-key task decodes fine;

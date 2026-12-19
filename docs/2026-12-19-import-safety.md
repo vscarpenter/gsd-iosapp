@@ -58,19 +58,27 @@ exactly as they are, inside the same single write. A skipped task with no row he
 skipped. A task absent from the backup is still deleted. The skipped count the UI shows is
 unchanged.
 
+The copy Replace keeps can sit in any table. A skipped task's only copy may be in the archive,
+which is local only: archiving deleted the server record. So Replace clears the archive and the
+trash except for a skipped task's row. A skipped archive or trash row names its task as well.
+Unreported, Replace deleted this device's live copy of it everywhere and archived nothing.
+
 ## Evidence
 
 - `ImportLifecycleTests`: 11 of its 12 tests failed on `main`, each with the loss it names. The
   twelfth is a control (a Merge still adds rows the device doesn't have).
 - `ImportSkippedTaskTests`: five of its seven tests failed on `main`. The other two are controls.
+- The four archive and trash cases in `ImportLifecycleTests` failed before their fix, which a
+  review of the Android twin prompted. Four mutations of that fix each fail a test.
+- `TaskImporterTests` also pins that a file with no `tasks` array is refused. Android read one
+  as a backup of nothing until its own fix.
 - `swift test` passes: 300 store tests, and the other four targets unchanged. The cross-platform
   fixture tests pass untouched.
 
 ## Not in this change
 
-- **Archive and trash rows the parse skips.** A Replace still drops an existing archive or trash
-  row when the backup lists it and the row fails validation. That loss stays on the device,
-  because neither store syncs. It wants the same rule.
+- **A file whose task rows are all skipped.** Replace then imports nothing and still deletes
+  every task the file doesn't name. Refusing that file is decision D12 in the workspace plan.
 - **Settings on Merge.** iOS applies a backup's settings under Merge; web and Android apply them
   under Replace only. That's decision D3 in the workspace plan.
 - **Android.** It replaces the device's archive or trash row on a Merge collision and has a test

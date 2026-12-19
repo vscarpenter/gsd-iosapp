@@ -171,4 +171,51 @@ struct ImportLifecycleTests {
         #expect(try await rig.archive.fetchAll().map(\.id) == ["x"])
         #expect(try await rig.trash.fetchAll().isEmpty)
     }
+
+    // MARK: Replace: a task the backup lists but skips keeps this device's copy, in any table
+
+    private static let overLimit = String(repeating: "x", count: FieldLimits.titleRange.upperBound + 1)
+
+    // The archive is local only, and archiving deleted the server record, so the archived copy can
+    // be the only one anywhere. Replace cleared it with the rest of the archive.
+    @Test func aReplaceKeepsASkippedTasksArchivedCopy() async throws {
+        let rig = try rig()
+        try await rig.archive.archive(task("long", "archived here"), at: Date(timeIntervalSince1970: 20))
+        try await rig.archive.archive(task("other", "local"), at: Date(timeIntervalSince1970: 20))
+        try await rig.store.importTasks(
+            try backup(live: [task("long", Self.overLimit), task("keep")], archived: []), mode: .replace)
+        #expect(try await rig.archive.fetchAll().map(\.id) == ["long"])   // the rest is still cleared
+        #expect(try await liveTitles(rig) == ["keep": "backup"])
+    }
+
+    @Test func aReplaceKeepsASkippedTasksTrashCopy() async throws {
+        let rig = try rig()
+        try await rig.trash.trash(task("long", "trashed here"), at: Date(timeIntervalSince1970: 20))
+        try await rig.trash.trash(task("other", "local"), at: Date(timeIntervalSince1970: 20))
+        try await rig.store.importTasks(
+            try backup(live: [task("long", Self.overLimit), task("keep")], trashed: []), mode: .replace)
+        #expect(try await rig.trash.fetchAll().map(\.id) == ["long"])
+    }
+
+    // An archived or trashed row the import skips names its task too. Unreported, Replace deleted
+    // this device's live copy everywhere and archived nothing.
+    @Test func aReplaceKeepsATaskTheBackupListsOnlyAsAnArchivedRowItSkips() async throws {
+        let rig = try rig()
+        try await rig.tasks.upsert(task("live", "live here"))
+        try await rig.archive.archive(task("old", "archived here"), at: Date(timeIntervalSince1970: 20))
+        try await rig.store.importTasks(
+            try backup(archived: [task("live", Self.overLimit), task("old", Self.overLimit)]), mode: .replace)
+        #expect(try await liveTitles(rig) == ["live": "live here"])
+        #expect(try await rig.archive.fetchAll().map(\.id) == ["old"])
+    }
+
+    @Test func aReplaceKeepsATaskTheBackupListsOnlyAsATrashRowItSkips() async throws {
+        let rig = try rig()
+        try await rig.tasks.upsert(task("live", "live here"))
+        try await rig.trash.trash(task("old", "trashed here"), at: Date(timeIntervalSince1970: 20))
+        try await rig.store.importTasks(
+            try backup(trashed: [task("live", Self.overLimit), task("old", Self.overLimit)]), mode: .replace)
+        #expect(try await liveTitles(rig) == ["live": "live here"])
+        #expect(try await rig.trash.fetchAll().map(\.id) == ["old"])
+    }
 }

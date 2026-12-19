@@ -22,6 +22,24 @@ struct TaskImporterTests {
         #expect(result.skipped == 0)
     }
 
+    // An archived or trashed row that doesn't decode still names its task, read from `id` alone,
+    // so Replace can keep this device's copy of it (docs/2026-12-19-import-safety.md).
+    @Test func replaceReportsTheIdOfAnArchivedOrTrashedRowThatDoesNotDecode() throws {
+        let bytes = Data(#"""
+        {"tasks":[],"archivedTasks":[{"id":"arch","title":42},{"title":"a row with no id"}],
+         "deletedTasks":[{"id":"gone","title":42}]}
+        """#.utf8)
+        let result = try TaskImporter.replace(from: bytes)
+        #expect(result.skippedTaskIDs == ["arch", "gone"])
+        #expect(result.skipped == 3)
+    }
+
+    // Replace deletes what the file doesn't list, so a file with no task list isn't a backup.
+    @Test func aFileWithNoTaskListIsRefused() {
+        #expect(throws: ImportError.self) { try TaskImporter.replace(from: Data(#"{"name":"some other app"}"#.utf8)) }
+        #expect(throws: ImportError.self) { try TaskImporter.merge(from: Data(#"{"archivedTasks":[]}"#.utf8), existingIDs: [], newID: { "n" }) }
+    }
+
     // MARK: merge id-remap (two-phase)
     @Test func mergeRegeneratesCollidingIdAndRemapsForwardDependency() throws {
         // B listed before A; B depends on A; A collides with an existing id.
