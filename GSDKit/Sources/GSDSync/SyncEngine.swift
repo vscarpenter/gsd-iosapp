@@ -16,7 +16,7 @@ public struct SyncResult: Equatable, Sendable {
     /// or an earlier refusal left this run no token. The user has to sign in again.
     public var sessionRejected = false
     /// The token belongs to an account the app hasn't accepted for this device's tasks, so the run
-    /// sent and wrote nothing (docs/2026-12-19-account-choice-hold.md). A sync or a push also sets
+    /// moved no task either way (docs/2026-12-19-account-choice-hold.md). A sync or a push also sets
     /// `notSignedIn`, so a caller that knows nothing of this flag reads the run as one with no
     /// session. An erase sets `error` instead: "not signed in" there means nothing to erase.
     public var awaitingAccountChoice = false
@@ -67,8 +67,8 @@ public actor SyncEngine {
     private let forgetRefusedToken: @Sendable (String) -> Void
     /// Whether the app has accepted this account for the tasks on this device. Sign-in saves the
     /// token before the app decides, and before the user answers when another account's tasks are
-    /// here. Until then every entry point sends and writes nothing as that account
-    /// (docs/2026-12-19-account-choice-hold.md).
+    /// here. Until then no entry point uploads, deletes, or stores a task as that account. The
+    /// token may still be refreshed first (docs/2026-12-19-account-choice-hold.md).
     private let accountAccepted: @Sendable (String) -> Bool
     /// This device's Default reminder, for a task whose offset is still null at push time (D-10).
     private let defaultReminder: @Sendable () -> Int
