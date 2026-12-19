@@ -76,6 +76,11 @@ The owner decided on 2026-12-19 to refuse it (decision D12 in the workspace plan
   app shows what it shows for any file it can't read.
 - The count spans the live, archived, and trashed lists. One readable row in any of them makes
   the file a backup, and its skipped rows keep this device's copies as above.
+- An archived or trashed row doesn't count when the file also lists its id as an unreadable row.
+  Replace keeps this device's copy of that task, the kept copy wins, and the row never lands. A
+  review found that such a file imported nothing and still deleted every other task.
+- The app shows "Couldn't read that file." for the refusal, and now for any file it can't parse.
+  It used to show the system's generic error text.
 - A file that lists no rows at all is still a backup of nothing, and Replace still clears the
   device.
 - Merge is unchanged. It deletes nothing, so it still reports "Imported 0 tasks (N skipped)".
@@ -84,7 +89,8 @@ The owner decided on 2026-12-19 to refuse it (decision D12 in the workspace plan
 
 - `ImportLifecycleTests`: 11 of its 12 tests failed on `main`, each with the loss it names. The
   twelfth is a control (a Merge still adds rows the device doesn't have).
-- `ImportSkippedTaskTests`: five of its seven tests failed on `main`. The other two are controls.
+- `ImportSkippedTaskTests`: five of the seven tests it had then failed on `main`. The other two
+  were controls.
 - The four archive and trash cases in `ImportLifecycleTests` failed before their fix, which a
   review of the Android twin prompted. Four mutations of that fix each fail a test.
 - `TaskImporterTests` also pins that a file with no `tasks` array is refused. Android read one
@@ -93,14 +99,21 @@ The owner decided on 2026-12-19 to refuse it (decision D12 in the workspace plan
   it. Five mutations each fail a test: no refusal, an empty backup refused, only live rows
   counted, Merge refusing too, and a refusal whenever any row is skipped. Eight older tests used
   a backup of nothing but skipped rows, so each gained one readable row.
-- `swift test` passes: 306 store tests and 385 model tests. The cross-platform fixture tests
+- The row that names a skipped task: one store test and one importer test failed before the
+  fix. Five more mutations each fail a test, among them a count that leaves out trashed rows,
+  which a review found alive.
+- `swift test` passes: 307 store tests and 388 model tests. The cross-platform fixture tests
   pass untouched.
+- The one `App/` line that picks the message is unbuilt. The package tests don't compile `App/`.
 
 ## Not in this change
 
-- **The message for a refused file.** `ImportError` has no description of its own, so the app
-  shows the system's generic text after "Import failed:". That's true of every unreadable file
-  today, and it's worth its own change.
+- **The other import errors.** A file over the size or count limit still shows the system's
+  generic text after "Import failed:". `ImportError` has no description of its own.
+- **Android reads some rows differently.** A row with no `id`, a date with no milliseconds, or a
+  trashed row with no `deletedAt` is skipped here and read on Android. A title of 79 characters
+  plus an emoji is read here and skipped there. So the two apps can refuse different files.
+  Each difference is older than this change.
 - **Settings on Merge.** iOS applies a backup's settings under Merge; web and Android apply them
   under Replace only. That's decision D3 in the workspace plan.
 - **Android.** It replaces the device's archive or trash row on a Merge collision and has a test

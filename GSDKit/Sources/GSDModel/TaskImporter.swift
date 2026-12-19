@@ -161,7 +161,12 @@ public enum TaskImporter {
         }
         let archived = validated(envelope.archivedTasks)
         let deleted = validated(envelope.deletedTasks)
-        let imported = tasks.count + (archived?.count ?? 0) + (deleted?.count ?? 0)
+        // An archived or trashed row whose id the file also lists unreadable doesn't count. Replace
+        // keeps this device's copy of that task, and the kept copy wins over the row.
+        func landing(_ rows: [ArchivedTask]?) -> Int {
+            rows?.count { !skippedTaskIDs.contains($0.task.id) } ?? 0
+        }
+        let imported = tasks.count + landing(archived) + landing(deleted)
         if refusingWhenNothingImports, totalTaskRecords > 0, imported == 0 {
             throw ImportError.malformed("none of the \(totalTaskRecords) task rows could be read")
         }

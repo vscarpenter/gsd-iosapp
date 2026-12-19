@@ -210,6 +210,23 @@ struct ImportLifecycleTests {
         #expect(try await rig.archive.fetchAll().map(\.id) == ["old"])
     }
 
+    // The file lists `x` twice: a live row that can't be read, and a readable archived row. The
+    // live copy here is kept, so the archived row has nowhere to land and nothing is imported.
+    // Replace used to go on and delete every other task (decision D12).
+    @Test func aReplaceIsRefusedWhenItsOnlyReadableRowNamesASkippedTask() async throws {
+        let rig = try rig()
+        try await rig.tasks.upsert(task("x", "live here"))
+        try await rig.tasks.upsert(task("other", "live here"))
+        var json = try #require(JSONSerialization.jsonObject(with: try backup(live: [task("x")], archived: [task("x")])) as? [String: Any])
+        var rows = try #require(json["tasks"] as? [[String: Any]])
+        rows[0]["urgent"] = "yes"   // the wrong type, so the live row doesn't decode
+        json["tasks"] = rows
+        let file = try JSONSerialization.data(withJSONObject: json)
+        await #expect(throws: ImportError.self) { try await rig.store.importTasks(file, mode: .replace) }
+        #expect(try await liveTitles(rig) == ["x": "live here", "other": "live here"])
+        #expect(try await rig.archive.fetchAll().isEmpty)
+    }
+
     @Test func aReplaceKeepsATaskTheBackupListsOnlyAsATrashRowItSkips() async throws {
         let rig = try rig()
         try await rig.tasks.upsert(task("live", "live here"))

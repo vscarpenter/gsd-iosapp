@@ -140,6 +140,9 @@ struct DataStorageView: View {
                 statusMessage = result.skipped == 0
                     ? String(localized: "Imported \(result.tasks.count) tasks.")
                     : String(localized: "Imported \(result.tasks.count) tasks (\(result.skipped) skipped).")
+            } catch ImportError.malformed {
+                // Not a GSD backup, or one with no row this app can import. Nothing was changed.
+                statusMessage = String(localized: "Couldn’t read that file.")
             } catch {
                 statusMessage = String(localized: "Import failed: \(error.localizedDescription)")
             }

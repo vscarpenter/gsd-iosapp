@@ -45,14 +45,55 @@ struct TaskImporterTests {
 
     // Another app's export can carry a `tasks` array. Every row is skipped, so a Replace would
     // import nothing and delete every task the file doesn't name, here and on the server.
+    /// The app shows its "couldn't read that file" message for this case and no other.
+    private func isMalformed(_ error: any Error) -> Bool {
+        if case ImportError.malformed = error { return true }
+        return false
+    }
+
     @Test func replaceRefusesAFileWhoseRowsAreAllUnreadable() {
         let bytes = Data(#"{"tasks":[{"id":"x","title":42},{"name":"not a task"}]}"#.utf8)
-        #expect(throws: ImportError.self) { try TaskImporter.replace(from: bytes) }
+        #expect { try TaskImporter.replace(from: bytes) } throws: { isMalformed($0) }
     }
 
     @Test func replaceRefusesWhenOnlyUnreadableArchiveOrTrashRowsAreListed() {
         let bytes = Data(#"{"tasks":[],"archivedTasks":[{"id":"arch","title":42}],"deletedTasks":[{"id":"gone","title":42}]}"#.utf8)
-        #expect(throws: ImportError.self) { try TaskImporter.replace(from: bytes) }
+        #expect { try TaskImporter.replace(from: bytes) } throws: { isMalformed($0) }
+    }
+
+    private func envelope(tasks: [[String: Any]], archived: [Task] = [], trashed: [Task] = []) throws -> Data {
+        var json = try #require(JSONSerialization.jsonObject(with: try data(archived + trashed)) as? [String: Any])
+        let rows = try #require(json["tasks"] as? [[String: Any]])
+        json["tasks"] = tasks
+        json["archivedTasks"] = rows.prefix(archived.count).map { $0.merging(["archivedAt": "2026-01-01T00:00:00.000Z"]) { $1 } }
+        json["deletedTasks"] = rows.suffix(trashed.count).map { $0.merging(["deletedAt": "2026-01-01T00:00:00.000Z"]) { $1 } }
+        return try JSONSerialization.data(withJSONObject: json)
+    }
+
+    @Test func replaceTakesAFileWhoseOnlyReadableRowIsTrashed() throws {
+        let result = try TaskImporter.replace(from: try envelope(tasks: [["id": "bad", "title": 42]], trashed: [task("gone")]))
+        #expect(result.deletedTasks?.map(\.task.id) == ["gone"])
+        #expect(result.skippedTaskIDs == ["bad"])
+    }
+
+    // A file that lists one id as an unreadable row and again as a readable archived or trashed
+    // row restores nothing when this device holds that task: the kept copy wins. Such a row
+    // doesn't make the file a backup.
+    @Test func replaceRefusesWhenItsOnlyReadableRowNamesASkippedTask() throws {
+        let archivedTwin = try envelope(tasks: [["id": "x", "title": 42]], archived: [task("x")])
+        #expect { try TaskImporter.replace(from: archivedTwin) } throws: { isMalformed($0) }
+        let trashedTwin = try envelope(tasks: [["id": "x", "title": 42]], trashed: [task("x")])
+        #expect { try TaskImporter.replace(from: trashedTwin) } throws: { isMalformed($0) }
+    }
+
+    // A readable live row wins over an unreadable row with its id, so it still counts.
+    @Test func replaceTakesALiveRowWhoseIdIsAlsoListedUnreadable() throws {
+        var json = try #require(JSONSerialization.jsonObject(with: try data([task("dup")])) as? [String: Any])
+        var rows = try #require(json["tasks"] as? [[String: Any]])
+        rows.append(["id": "dup", "title": 42])
+        json["tasks"] = rows
+        let result = try TaskImporter.replace(from: try JSONSerialization.data(withJSONObject: json))
+        #expect(result.tasks.map(\.id) == ["dup"])
     }
 
     // One readable row, in any of the three lists, makes it a backup. Its skipped rows keep this
