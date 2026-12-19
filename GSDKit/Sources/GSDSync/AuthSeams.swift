@@ -36,4 +36,7 @@ public enum AuthError: Error, Equatable, Sendable {
     case missingCode
     case providerNotFound(String)
     case notSignedIn
+    /// The stored token changed while a request was out, so its answer wasn't applied. A session
+    /// still exists: a sibling refresh or another sign-in stored a newer token.
+    case sessionChanged
 }

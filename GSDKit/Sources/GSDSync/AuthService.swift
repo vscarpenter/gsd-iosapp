@@ -50,13 +50,19 @@ public struct AuthService: Sendable {
     /// A usable token, refreshing proactively near expiry; nil if signed out. A transient refresh
     /// failure (offline, 5xx) falls back to the stored token while it still has life left — the
     /// next sync retries the refresh. Throws only when no usable token remains (caller prompts re-auth).
+    ///
+    /// When the session changed while the refresh was out, the store says what the session is now.
+    /// Empty means signed out, so nil. A newer token means a live session, from a sibling refresh
+    /// or another sign-in, so the caller gets that token.
     public func validToken() async throws -> String? {
         guard let token = tokenStore.load() else { return nil }
         guard JWT.expiresWithin(refreshSkew, of: token, now: now()) else { return token }
         do {
             return try await refresh().token
         } catch AuthError.notSignedIn {
-            return nil   // the session ended while the refresh was out
+            return nil
+        } catch AuthError.sessionChanged {
+            return tokenStore.load()
         } catch {
             if tokenStore.load() == token, !JWT.expiresWithin(0, of: token, now: now()) { return token }
             throw error
@@ -95,22 +101,34 @@ public struct AuthService: Sendable {
     /// rejects the token itself (401/403) — a transient network/server failure must not sign the
     /// user out (offline-first: airplane mode during a refresh is routine, not a session loss).
     ///
-    /// The session can change while the request is out: a sign-out, or a sign-out and another
-    /// account's sign-in. The answer belongs to the token it was sent with, so it's saved, or
-    /// clears the Keychain, only while that token is still the stored one. Otherwise a late answer
-    /// would sign the device back in, or end the new account's session.
+    /// The session can change while the request is out: a sign-out, another account's sign-in, or
+    /// a second refresh of the same session that answers first. The answer belongs to the token it
+    /// was sent with, so it's saved, or clears the Keychain, only while that token is still the
+    /// stored one. Otherwise a late answer would sign the device back in, or end a newer session.
+    /// An answer that isn't applied throws what the store says instead: `notSignedIn` when it's
+    /// empty, `sessionChanged` when it holds a newer token.
+    ///
+    /// The check and the write are two store calls, so a sign-out can still land between them.
+    /// That window was a network round trip, and it's now two adjacent calls.
     @discardableResult
     public func refresh() async throws -> AuthResult {
         guard let token = tokenStore.load() else { throw AuthError.notSignedIn }
+        let result: AuthResult
         do {
-            let result = try await client.authRefresh(token: token)
-            guard tokenStore.load() == token else { throw AuthError.notSignedIn }
-            tokenStore.save(result.token)
-            return result
+            result = try await client.authRefresh(token: token)
         } catch {
-            if Self.isAuthRejection(error), tokenStore.load() == token { tokenStore.clear() }
+            guard tokenStore.load() == token else { throw sessionChange() }
+            if Self.isAuthRejection(error) { tokenStore.clear() }
             throw error
         }
+        guard tokenStore.load() == token else { throw sessionChange() }
+        tokenStore.save(result.token)
+        return result
+    }
+
+    /// What the store says once it no longer holds the token a request was sent with.
+    private func sessionChange() -> AuthError {
+        tokenStore.load() == nil ? .notSignedIn : .sessionChanged
     }
 
     private static func isAuthRejection(_ error: Error) -> Bool {
