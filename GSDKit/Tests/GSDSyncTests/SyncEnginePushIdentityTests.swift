@@ -50,7 +50,7 @@ struct SyncEnginePushIdentityTests {
                           tasks: GRDBTaskRepository(db), queue: GRDBSyncQueueRepository(db),
                           tombstones: GRDBTombstoneRepository(db), cursor: cursor,
                           deviceId: "dev-A", tokenProvider: { Self.jwt }, rawToken: { Self.jwt },
-                          now: { Date(timeIntervalSince1970: 2_000_000_000) }, throttleMs: 0)
+                          now: { Date(timeIntervalSince1970: 2_000_000_000) }, throttleMs: 0, accountAccepted: { _ in true })
     }
     private func task(_ id: String) -> Task {
         Task(id: id, title: id, urgent: false, important: false,

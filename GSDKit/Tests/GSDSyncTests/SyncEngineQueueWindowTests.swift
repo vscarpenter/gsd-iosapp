@@ -73,7 +73,7 @@ struct SyncEngineQueueWindowTests {
         let engine = SyncEngine(client: PocketBaseClient(baseURL: "https://guarded.test", executor: server),
                                 tasks: tasks, queue: queue, tombstones: GRDBTombstoneRepository(db), cursor: cursor,
                                 deviceId: "ios", tokenProvider: { Self.jwt }, rawToken: { Self.jwt },
-                                now: { WireDate.parse("2026-11-19T18:00:00.000Z")! }, throttleMs: 0)
+                                now: { WireDate.parse("2026-11-19T18:00:00.000Z")! }, throttleMs: 0, accountAccepted: { _ in true })
         wrapper.engine = engine
         return (store, tasks, engine)
     }

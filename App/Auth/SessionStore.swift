@@ -21,7 +21,8 @@ final class SessionStore {
     private(set) var accountNote: AppleIdentity.AccountNote?
 
     /// Set when a DIFFERENT account signed in while local tasks exist (design 2026-06-10
-    /// Fix C); the ContentView dialog resolves it. Sync stays parked until resolved.
+    /// Fix C); the ContentView dialog resolves it. Sync stays parked until resolved: the engine
+    /// sends nothing as an account that isn't accepted (docs/2026-12-19-account-choice-hold.md).
     struct PendingAccountSwitch: Equatable {
         let newOwnerId: String
         let newEmail: String?
@@ -35,7 +36,8 @@ final class SessionStore {
     private let coordinator: SyncCoordinator?
     private let emailKey = "gsd.accountEmail"
     private let providerKey = "gsd.accountProvider"
-    private let lastOwnerKey = "gsd.lastOwnerId"
+    /// The account accepted for this device's tasks. The engine reads the same key before each run.
+    private let lastOwnerKey = AccountSwitch.acceptedOwnerKey
     private let hasLocalActiveTasks: @MainActor () -> Bool
     private let eraseLocal: @MainActor () async throws -> Void
 
@@ -158,6 +160,28 @@ final class SessionStore {
         case .prompt:
             pendingAccountSwitch = PendingAccountSwitch(newOwnerId: result.record.id,
                                                         newEmail: result.record.email)
+        }
+    }
+
+    /// The stored session belongs to an account that was never accepted. Sign-in accepts or
+    /// asks as soon as the token lands, so at launch this means the app quit in between.
+    var hasUnacceptedAccount: Bool {
+        guard let owner = auth.currentUserId() else { return false }
+        return !AccountSwitch.isAccepted(owner)
+    }
+
+    /// Launch only: picks the account choice back up where the app quit. It asks again when this
+    /// device holds tasks, and accepts the account when it holds none.
+    func resumeAccountChoice(hasLocalTasks: Bool) {
+        guard pendingAccountSwitch == nil, let owner = auth.currentUserId(),
+              !AccountSwitch.isAccepted(owner) else { return }
+        let last = UserDefaults.standard.string(forKey: lastOwnerKey)
+        switch AccountSwitch.evaluate(lastOwnerId: last, newOwnerId: owner,
+                                      hasLocalActiveTasks: hasLocalTasks) {
+        case .proceed:
+            UserDefaults.standard.set(owner, forKey: lastOwnerKey)
+        case .prompt:
+            pendingAccountSwitch = PendingAccountSwitch(newOwnerId: owner, newEmail: email)
         }
     }
 

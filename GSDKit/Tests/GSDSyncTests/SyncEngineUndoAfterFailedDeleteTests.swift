@@ -46,7 +46,7 @@ struct SyncEngineUndoAfterFailedDeleteTests {
         let engine = SyncEngine(client: PocketBaseClient(baseURL: "https://guarded.test", executor: exec),
                                 tasks: tasks, queue: queue, tombstones: GRDBTombstoneRepository(db), cursor: cursor,
                                 deviceId: "ios", tokenProvider: { token }, rawToken: { token },
-                                now: { clock.date }, throttleMs: 0)
+                                now: { clock.date }, throttleMs: 0, accountAccepted: { _ in true })
         try await tasks.upsert(listedTask())
         return Rig(store: store, tasks: tasks, queue: queue, engine: engine, clock: clock)
     }

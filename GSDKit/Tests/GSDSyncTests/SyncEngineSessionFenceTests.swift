@@ -83,7 +83,7 @@ struct SyncEngineSessionFenceTests {
                    tombstones: GRDBTombstoneRepository(db), cursor: cursor ?? self.cursor(),
                    deviceId: "dev-A", tokenProvider: tokenProvider ?? { session.token },
                    rawToken: { session.token }, now: { Date(timeIntervalSince1970: 2_000_000_000) },
-                   throttleMs: 0, history: GRDBSyncHistoryRepository(db))
+                   throttleMs: 0, history: GRDBSyncHistoryRepository(db), accountAccepted: { _ in true })
     }
     private func task(_ id: String = "a") -> Task {
         Task(id: id, title: "local", urgent: false, important: false,
@@ -340,7 +340,7 @@ struct SyncEngineSessionFenceTests {
                    tasks: GRDBTaskRepository(db), queue: GRDBSyncQueueRepository(db),
                    tombstones: GRDBTombstoneRepository(db), cursor: cursor(), deviceId: "dev-A",
                    tokenProvider: { session.token }, rawToken: { session.token }, throttleMs: 0,
-                   history: GRDBSyncHistoryRepository(db))
+                   history: GRDBSyncHistoryRepository(db), accountAccepted: { _ in true })
     }
 
     @Test func aRunStoppedBySignOutLeavesNoHistoryRow() async throws {

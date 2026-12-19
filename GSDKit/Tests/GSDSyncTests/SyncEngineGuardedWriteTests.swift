@@ -428,7 +428,7 @@ struct SyncEngineGuardedWriteTests {
                                 tasks: tasks, queue: queue, tombstones: GRDBTombstoneRepository(db),
                                 cursor: SyncCursor(defaults: UserDefaults(suiteName: "guarded.\(UUID().uuidString)")!),
                                 deviceId: "ios", tokenProvider: { "TOK" }, rawToken: { session.token },
-                                now: { Self.now }, throttleMs: 0)
+                                now: { Self.now }, throttleMs: 0, accountAccepted: { _ in true })
         try await tasks.upsert(edit("edited", at: Self.listed))
         try await queue.enqueue(SyncQueueItem(id: "q1", taskId: "a", operation: .update,
             timestamp: Int(WireDate.parse(Self.listed)!.timeIntervalSince1970 * 1000), payload: edit("edited", at: Self.listed)))
@@ -650,7 +650,7 @@ struct SyncEngineGuardedWriteTests {
         let engine = SyncEngine(client: PocketBaseClient(baseURL: "https://guarded.test", executor: server),
                                 tasks: tasks, queue: queue, tombstones: GRDBTombstoneRepository(db), cursor: cursor,
                                 deviceId: "ios", tokenProvider: { token }, rawToken: { token },
-                                now: { Self.now }, throttleMs: 0)
+                                now: { Self.now }, throttleMs: 0, accountAccepted: { _ in true })
         let ahead = "2026-11-19T18:02:00.000Z"
         let row = edit("edited", at: ahead)
         try await tasks.upsert(row)

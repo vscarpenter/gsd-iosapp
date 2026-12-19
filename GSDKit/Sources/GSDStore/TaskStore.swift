@@ -153,6 +153,13 @@ public final class TaskStore {
         self.pinnedIDs = defaults.stringArray(forKey: AppGroupDefaults.Key.pinnedSmartViewIds) ?? []
     }
 
+    /// Whether this device holds any task. `tasks` is empty until the first snapshot, so before
+    /// that this reads the database. A launch-time caller can't take "not loaded yet" for "none".
+    public func hasStoredTasks() async throws -> Bool {
+        if hasLoadedTasks { return !tasks.isEmpty }
+        return try await !repository.fetchAll().isEmpty
+    }
+
     /// Begin observing all repositories. Idempotent; call once from the app root.
     public func start() {
         startTaskObserver()

@@ -35,4 +35,45 @@ struct TaskStoreLoadStateTests {
         #expect(store.hasLoadedTasks)
         #expect(store.tasks.isEmpty)
     }
+
+    private func makeStore(holding ids: [String]) async throws -> TaskStore {
+        let db = try AppDatabase.inMemory()
+        let now: @Sendable () -> Date = { Date(timeIntervalSince1970: 1_700_000_000) }
+        let repository = GRDBTaskRepository(db, now: now)
+        for id in ids {
+            try await repository.upsert(Task(id: id, title: id, urgent: false, important: false,
+                                             createdAt: now(), updatedAt: now()))
+        }
+        return TaskStore(
+            repository: repository,
+            smartViewRepository: GRDBSmartViewRepository(db),
+            archiveRepository: GRDBArchiveRepository(db, now: now),
+            trashRepository: GRDBTrashRepository(db, now: now),
+            defaults: UserDefaults(suiteName: "test-\(UUID().uuidString)")!,
+            clock: now
+        )
+    }
+
+    /// `tasks` is empty until the first snapshot. A launch-time caller that must know whether the
+    /// device holds tasks, such as the account-switch check, can't read "none" from that.
+    @Test func storedTasksAreSeenBeforeTheFirstSnapshot() async throws {
+        let store = try await makeStore(holding: ["a"])
+        #expect(store.tasks.isEmpty && !store.hasLoadedTasks)
+        #expect(try await store.hasStoredTasks())
+    }
+
+    @Test func anEmptyDeviceHasNoStoredTasks() async throws {
+        let store = try await makeStore(holding: [])
+        #expect(try await store.hasStoredTasks() == false)
+    }
+
+    @Test func storedTasksAreReadFromTheSnapshotOnceLoaded() async throws {
+        let store = try await makeStore(holding: ["a"])
+        store.start()
+        var waited = 0
+        while !store.hasLoadedTasks && waited < 100 {
+            try await _Concurrency.Task.sleep(for: .milliseconds(10)); waited += 1
+        }
+        #expect(try await store.hasStoredTasks())
+    }
 }
