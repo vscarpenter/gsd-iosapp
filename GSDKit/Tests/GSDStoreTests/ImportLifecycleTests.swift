@@ -204,8 +204,9 @@ struct ImportLifecycleTests {
         try await rig.tasks.upsert(task("live", "live here"))
         try await rig.archive.archive(task("old", "archived here"), at: Date(timeIntervalSince1970: 20))
         try await rig.store.importTasks(
-            try backup(archived: [task("live", Self.overLimit), task("old", Self.overLimit)]), mode: .replace)
-        #expect(try await liveTitles(rig) == ["live": "live here"])
+            try backup(live: [task("keep")], archived: [task("live", Self.overLimit), task("old", Self.overLimit)]),
+            mode: .replace)
+        #expect(try await liveTitles(rig) == ["live": "live here", "keep": "backup"])
         #expect(try await rig.archive.fetchAll().map(\.id) == ["old"])
     }
 
@@ -214,8 +215,9 @@ struct ImportLifecycleTests {
         try await rig.tasks.upsert(task("live", "live here"))
         try await rig.trash.trash(task("old", "trashed here"), at: Date(timeIntervalSince1970: 20))
         try await rig.store.importTasks(
-            try backup(trashed: [task("live", Self.overLimit), task("old", Self.overLimit)]), mode: .replace)
-        #expect(try await liveTitles(rig) == ["live": "live here"])
+            try backup(live: [task("keep")], trashed: [task("live", Self.overLimit), task("old", Self.overLimit)]),
+            mode: .replace)
+        #expect(try await liveTitles(rig) == ["live": "live here", "keep": "backup"])
         #expect(try await rig.trash.fetchAll().map(\.id) == ["old"])
     }
 }

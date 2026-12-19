@@ -58,22 +58,35 @@ struct ImportSkippedTaskTests {
         #expect(result.skipped == 1)
     }
 
-    @Test func aBackupWhoseTasksAllFailValidationDeletesNothing() async throws {
+    // No row can be imported, so this isn't a backup the app can restore. The Replace is refused
+    // (decision D12), and the task the file never names stays too.
+    @Test func aBackupWhoseTasksAllFailValidationIsRefusedAndDeletesNothing() async throws {
         let rig = try rig()
         try await rig.tasks.upsert(task("long1", title: Self.overLimit))
         try await rig.tasks.upsert(task("long2", title: Self.overLimit))
-        try await rig.store.importTasks(
-            try backup([task("long1", title: Self.overLimit), task("long2", title: Self.overLimit)]), mode: .replace)
-        #expect(try await rig.tasks.fetchAll().map(\.id).sorted() == ["long1", "long2"])
-        #expect(try await queuedDeletes(rig).isEmpty)
+        try await rig.tasks.upsert(task("unnamed"))
+        let file = try backup([task("long1", title: Self.overLimit), task("long2", title: Self.overLimit)])
+        await #expect(throws: ImportError.self) { try await rig.store.importTasks(file, mode: .replace) }
+        #expect(try await rig.tasks.fetchAll().map(\.id).sorted() == ["long1", "long2", "unnamed"])
+        #expect(try await rig.queue.all().isEmpty)
+    }
+
+    // Merge deletes nothing, so the same file still reports its skipped rows.
+    @Test func aMergeOfTheSameFileStillReportsItsSkippedRows() async throws {
+        let rig = try rig()
+        try await rig.tasks.upsert(task("unnamed"))
+        let file = try backup([task("long1", title: Self.overLimit), task("long2", title: Self.overLimit)])
+        let result = try await rig.store.importTasks(file, mode: .merge)
+        #expect(result.tasks.isEmpty && result.skipped == 2)
+        #expect(try await rig.tasks.fetchAll().map(\.id) == ["unnamed"])
     }
 
     @Test func aTaskTheBackupLeavesOutIsStillDeleted() async throws {
         let rig = try rig()
         try await rig.tasks.upsert(task("long", title: Self.overLimit))
         try await rig.tasks.upsert(task("gone"))
-        try await rig.store.importTasks(try backup([task("long", title: Self.overLimit)]), mode: .replace)
-        #expect(try await rig.tasks.fetchAll().map(\.id) == ["long"])
+        try await rig.store.importTasks(try backup([task("long", title: Self.overLimit), task("keep")]), mode: .replace)
+        #expect(try await rig.tasks.fetchAll().map(\.id).sorted() == ["keep", "long"])
         #expect(try await queuedDeletes(rig) == ["gone"])
     }
 
@@ -82,27 +95,27 @@ struct ImportSkippedTaskTests {
         try await rig.tasks.upsert(task("long", title: Self.overLimit))
         try await rig.queue.enqueue(SyncQueueItem(id: "q-long", taskId: "long", operation: .update,
                                                   timestamp: 100_000, payload: task("long", title: Self.overLimit)))
-        try await rig.store.importTasks(try backup([task("long", title: Self.overLimit)]), mode: .replace)
-        #expect(try await rig.queue.all().map(\.id) == ["q-long"])
+        try await rig.store.importTasks(try backup([task("long", title: Self.overLimit), task("keep")]), mode: .replace)
+        #expect(try await rig.queue.all().filter { $0.taskId == "long" }.map(\.id) == ["q-long"])
     }
 
     // The id is read on its own, so a row this build can't decode still says which task it was.
     @Test func aTaskThatFailsToDecodeIsKeptByItsId() async throws {
         let rig = try rig()
         try await rig.tasks.upsert(task("broken"))
-        var envelope = try #require(JSONSerialization.jsonObject(with: try backup([task("broken")])) as? [String: Any])
+        var envelope = try #require(JSONSerialization.jsonObject(with: try backup([task("broken"), task("keep")])) as? [String: Any])
         var rows = try #require(envelope["tasks"] as? [[String: Any]])
         rows[0]["urgent"] = "yes"   // the wrong type, so the row doesn't decode
         envelope["tasks"] = rows
         try await rig.store.importTasks(try JSONSerialization.data(withJSONObject: envelope), mode: .replace)
-        #expect(try await rig.tasks.fetchAll().map(\.id) == ["broken"])
+        #expect(try await rig.tasks.fetchAll().map(\.id).sorted() == ["broken", "keep"])
         #expect(try await queuedDeletes(rig).isEmpty)
     }
 
     @Test func aSkippedTaskWithNoExistingRowStaysSkipped() async throws {
         let rig = try rig()
-        try await rig.store.importTasks(try backup([task("new", title: Self.overLimit)]), mode: .replace)
-        #expect(try await rig.tasks.fetchAll().isEmpty)
+        try await rig.store.importTasks(try backup([task("new", title: Self.overLimit), task("keep")]), mode: .replace)
+        #expect(try await rig.tasks.fetchAll().map(\.id) == ["keep"])
     }
 
     // A valid copy of the same id wins over a skipped one: the row is replaced, as any restored row is.

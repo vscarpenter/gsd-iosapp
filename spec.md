@@ -473,7 +473,7 @@ Users can **create / edit / delete custom views** (built-ins cannot be edited or
 { "tasks": [ /* full Task records */ ], "exportedAt": "<ISO-8601>", "version": "<app version>" }
 ```
 **Import.** Accept that JSON (lenient parsing — **ignore/strip unknown fields** such as legacy `vectorClock` from old exports). Limits: **max 10,000 tasks**, **max ~10 MB** raw JSON. Two modes:
-- **Replace** — clear existing tasks, then insert the imported set.
+- **Replace** — clear existing tasks, then insert the imported set. A file that lists task rows and yields none the app can import is refused as unreadable, and nothing is cleared. A file that lists no rows is a backup of nothing and still clears (`docs/2026-12-19-import-safety.md`).
 - **Merge** — insert alongside existing; for any imported ID that collides with an existing ID, **regenerate** the imported task's ID and **remap references** (other tasks' `dependencies` and `parentTaskId`) to the new ID.
 
 Both modes enqueue the appropriate sync operations.

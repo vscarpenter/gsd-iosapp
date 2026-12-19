@@ -65,8 +65,12 @@ public enum TaskImporter {
     public static let maxImportBytes = 10 * 1024 * 1024   // ~10 MB
 
     /// Replace-mode parse: validate limits + lenient-decode; return the set as-is.
+    ///
+    /// A file that lists rows and yields none isn't a backup this app can restore, such as another
+    /// app's export. Replace deletes every task the file doesn't name, here and on the server, so
+    /// it's refused as an unreadable file. An empty list is still a backup of nothing.
     public static func replace(from data: Data) throws -> ImportResult {
-        try parse(data)
+        try parse(data, refusingWhenNothingImports: true)
     }
 
     /// Merge-mode parse: as `replace`, then two-phase id-remap of any task whose id
@@ -108,7 +112,7 @@ public enum TaskImporter {
 
     /// Decode the envelope leniently: read `tasks` as raw JSON values, decode each task
     /// independently (skip+count failures), enforce the byte + count limits.
-    private static func parse(_ data: Data) throws -> ImportResult {
+    private static func parse(_ data: Data, refusingWhenNothingImports: Bool = false) throws -> ImportResult {
         guard data.count <= maxImportBytes else { throw ImportError.payloadTooLarge(bytes: data.count) }
 
         // Decode the envelope structurally, leaving `tasks` as opaque per-task containers
@@ -157,6 +161,10 @@ public enum TaskImporter {
         }
         let archived = validated(envelope.archivedTasks)
         let deleted = validated(envelope.deletedTasks)
+        let imported = tasks.count + (archived?.count ?? 0) + (deleted?.count ?? 0)
+        if refusingWhenNothingImports, totalTaskRecords > 0, imported == 0 {
+            throw ImportError.malformed("none of the \(totalTaskRecords) task rows could be read")
+        }
         let (views, droppedViewIDs) = admittedSmartViews(envelope.smartViews, skipped: &skipped)
         return ImportResult(
             tasks: tasks, skipped: skipped,

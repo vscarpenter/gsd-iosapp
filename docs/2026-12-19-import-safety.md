@@ -63,6 +63,23 @@ which is local only: archiving deleted the server record. So Replace clears the 
 trash except for a skipped task's row. A skipped archive or trash row names its task as well.
 Unreported, Replace deleted this device's live copy of it everywhere and archived nothing.
 
+## A file with no readable row is refused
+
+Sparing the skipped rows wasn't enough for one file: a `tasks` array where every row is skipped.
+Another app's export looks like that. Replace then imported nothing and still deleted every task
+the file didn't name, here and on the server. The result line read "Imported 0 tasks".
+
+The owner decided on 2026-12-19 to refuse it (decision D12 in the workspace plan):
+
+- A Replace of a file that lists rows, and yields none the app can import, throws
+  `ImportError.malformed`. The parse throws it, so no write starts and nothing is deleted. The
+  app shows what it shows for any file it can't read.
+- The count spans the live, archived, and trashed lists. One readable row in any of them makes
+  the file a backup, and its skipped rows keep this device's copies as above.
+- A file that lists no rows at all is still a backup of nothing, and Replace still clears the
+  device.
+- Merge is unchanged. It deletes nothing, so it still reports "Imported 0 tasks (N skipped)".
+
 ## Evidence
 
 - `ImportLifecycleTests`: 11 of its 12 tests failed on `main`, each with the loss it names. The
@@ -72,13 +89,18 @@ Unreported, Replace deleted this device's live copy of it everywhere and archive
   review of the Android twin prompted. Four mutations of that fix each fail a test.
 - `TaskImporterTests` also pins that a file with no `tasks` array is refused. Android read one
   as a backup of nothing until its own fix.
-- `swift test` passes: 300 store tests, and the other four targets unchanged. The cross-platform
-  fixture tests pass untouched.
+- The refusal: two new `TaskImporterTests` and one `ImportSkippedTaskTests` case failed before
+  it. Five mutations each fail a test: no refusal, an empty backup refused, only live rows
+  counted, Merge refusing too, and a refusal whenever any row is skipped. Eight older tests used
+  a backup of nothing but skipped rows, so each gained one readable row.
+- `swift test` passes: 306 store tests and 385 model tests. The cross-platform fixture tests
+  pass untouched.
 
 ## Not in this change
 
-- **A file whose task rows are all skipped.** Replace then imports nothing and still deletes
-  every task the file doesn't name. Refusing that file is decision D12 in the workspace plan.
+- **The message for a refused file.** `ImportError` has no description of its own, so the app
+  shows the system's generic text after "Import failed:". That's true of every unreadable file
+  today, and it's worth its own change.
 - **Settings on Merge.** iOS applies a backup's settings under Merge; web and Android apply them
   under Replace only. That's decision D3 in the workspace plan.
 - **Android.** It replaces the device's archive or trash row on a Merge collision and has a test
