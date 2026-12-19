@@ -55,8 +55,10 @@ public struct AuthService: Sendable {
         guard JWT.expiresWithin(refreshSkew, of: token, now: now()) else { return token }
         do {
             return try await refresh().token
+        } catch AuthError.notSignedIn {
+            return nil   // the session ended while the refresh was out
         } catch {
-            if tokenStore.load() != nil, !JWT.expiresWithin(0, of: token, now: now()) { return token }
+            if tokenStore.load() == token, !JWT.expiresWithin(0, of: token, now: now()) { return token }
             throw error
         }
     }
@@ -92,15 +94,21 @@ public struct AuthService: Sendable {
     /// Extend a still-valid JWT (no refresh-token). The Keychain is cleared ONLY when the server
     /// rejects the token itself (401/403) — a transient network/server failure must not sign the
     /// user out (offline-first: airplane mode during a refresh is routine, not a session loss).
+    ///
+    /// The session can change while the request is out: a sign-out, or a sign-out and another
+    /// account's sign-in. The answer belongs to the token it was sent with, so it's saved, or
+    /// clears the Keychain, only while that token is still the stored one. Otherwise a late answer
+    /// would sign the device back in, or end the new account's session.
     @discardableResult
     public func refresh() async throws -> AuthResult {
         guard let token = tokenStore.load() else { throw AuthError.notSignedIn }
         do {
             let result = try await client.authRefresh(token: token)
+            guard tokenStore.load() == token else { throw AuthError.notSignedIn }
             tokenStore.save(result.token)
             return result
         } catch {
-            if Self.isAuthRejection(error) { tokenStore.clear() }
+            if Self.isAuthRejection(error), tokenStore.load() == token { tokenStore.clear() }
             throw error
         }
     }
