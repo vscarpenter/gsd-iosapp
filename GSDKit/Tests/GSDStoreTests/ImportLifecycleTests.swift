@@ -154,6 +154,17 @@ struct ImportLifecycleTests {
         #expect(try await rig.trash.fetchAll().isEmpty)
     }
 
+    // The backup archives `x` and says nothing about the trash, so the trash as a whole stays.
+    // The device's Trash row for `x` still goes: one id lives in one lifecycle table.
+    @Test func aReplaceThatArchivesAnIdClearsItsOlderTrashRow() async throws {
+        let rig = try rig()
+        try await rig.trash.trash(task("x", "local"), at: Date(timeIntervalSince1970: 20))
+        try await rig.trash.trash(task("other", "local"), at: Date(timeIntervalSince1970: 20))
+        try await rig.store.importTasks(try backup(archived: [task("x")]), mode: .replace)
+        #expect(try await rig.archive.fetchAll().map(\.id) == ["x"])
+        #expect(try await rig.trash.fetchAll().map(\.id) == ["other"])
+    }
+
     @Test func aReplaceArchivesARowTheBackupListsInBothArchiveAndTrash() async throws {
         let rig = try rig()
         try await rig.store.importTasks(try backup(archived: [task("x")], trashed: [task("x")]), mode: .replace)

@@ -1087,53 +1087,8 @@ public final class TaskStore {
     /// None of this enqueues. Archive and trash membership is device-local state that has
     /// no column in the §7.1 wire model, and the settings singletons never sync at all;
     /// the tasks themselves were already enqueued by the caller.
-    ///
-    /// An id lives in one lifecycle table (web ADR 0013 and 0015, `applyArchivedTasks` and
-    /// `applyTrashedTasks`). The archive and trash writes also delete the live row, so a backup
-    /// row is skipped when its id is live: bringing an old tombstone back over live work loses
-    /// data, and dropping a redundant tombstone doesn't. Under `.merge` the device's own archive
-    /// or trash row wins too, with its content and its retention clock.
     private func restoreCompanionStores(_ result: ImportResult, mode: ImportMode) async throws {
-        let liveIDs = Set(try await repository.fetchAll().map(\.id))
-        if mode == .replace {
-            // A backup that says nothing about the archive or trash leaves them in place, but
-            // a task it restores as live can't also keep a row there.
-            for task in try await archiveRepository.fetchAll() where liveIDs.contains(task.id) {
-                try await archiveRepository.deletePermanently(id: task.id)
-            }
-            for task in try await trashRepository.fetchAll() where liveIDs.contains(task.id) {
-                try await trashRepository.deleteForever(id: task.id)
-            }
-        }
-
-        if let archived = result.archivedTasks {
-            if mode == .replace {
-                for existing in try await archiveRepository.fetchAll() {
-                    try await archiveRepository.deletePermanently(id: existing.id)
-                }
-            }
-            let localArchive = Set(try await archiveRepository.fetchAll().map(\.id))
-            let localTrash = Set(try await trashRepository.fetchAll().map(\.id))
-            for row in archived where !liveIDs.contains(row.task.id) {
-                if mode == .merge, localArchive.contains(row.task.id) || localTrash.contains(row.task.id) { continue }
-                if localTrash.contains(row.task.id) { try await trashRepository.deleteForever(id: row.task.id) }
-                try await archiveRepository.archive(row.task, at: row.stampedAt)
-            }
-        }
-
-        if let trashed = result.deletedTasks {
-            if mode == .replace {
-                for existing in try await trashRepository.fetchAll() {
-                    try await trashRepository.deleteForever(id: existing.id)
-                }
-            }
-            let archivedIDs = Set(try await archiveRepository.fetchAll().map(\.id))
-            let localTrash = Set(try await trashRepository.fetchAll().map(\.id))
-            for row in trashed where !liveIDs.contains(row.task.id) && !archivedIDs.contains(row.task.id) {
-                if localTrash.contains(row.task.id) { continue }
-                try await trashRepository.trash(row.task, at: row.stampedAt)
-            }
-        }
+        try await restoreLifecycleStores(result, mode: mode)
 
         if let views = result.smartViews {
             if mode == .replace {
@@ -1155,6 +1110,64 @@ public final class TaskStore {
         if let pins = result.pinnedSmartViewIds {
             pinnedIDs = Array(pins.prefix(SmartViewPinning.maxPins))
             defaults.set(pinnedIDs, forKey: AppGroupDefaults.Key.pinnedSmartViewIds)
+        }
+    }
+
+    /// The archive and the trash a backup carried.
+    ///
+    /// An id lives in one lifecycle table (web ADR 0013 and 0015, `applyArchivedTasks` and
+    /// `applyTrashedTasks`). The archive and trash writes also delete the live row, so a backup
+    /// row is skipped when its id is live: bringing an old tombstone back over live work loses
+    /// data, and dropping a redundant tombstone doesn't. Under `.merge` the device's own archive
+    /// or trash row wins too, with its content and its retention clock.
+    private func restoreLifecycleStores(_ result: ImportResult, mode: ImportMode) async throws {
+        let liveIDs = Set(try await repository.fetchAll().map(\.id))
+        if mode == .replace { try await clearTombstones(of: liveIDs) }
+        if let archived = result.archivedTasks {
+            try await restoreArchive(archived, mode: mode, liveIDs: liveIDs)
+        }
+        if let trashed = result.deletedTasks {
+            try await restoreTrash(trashed, mode: mode, liveIDs: liveIDs)
+        }
+    }
+
+    /// A backup that says nothing about the archive or trash leaves them in place, but a task it
+    /// restores as live can't also keep a row there.
+    private func clearTombstones(of liveIDs: Set<String>) async throws {
+        for task in try await archiveRepository.fetchAll() where liveIDs.contains(task.id) {
+            try await archiveRepository.deletePermanently(id: task.id)
+        }
+        for task in try await trashRepository.fetchAll() where liveIDs.contains(task.id) {
+            try await trashRepository.deleteForever(id: task.id)
+        }
+    }
+
+    private func restoreArchive(_ archived: [ArchivedTask], mode: ImportMode, liveIDs: Set<String>) async throws {
+        if mode == .replace {
+            for existing in try await archiveRepository.fetchAll() {
+                try await archiveRepository.deletePermanently(id: existing.id)
+            }
+        }
+        let localArchive = Set(try await archiveRepository.fetchAll().map(\.id))
+        let localTrash = Set(try await trashRepository.fetchAll().map(\.id))
+        for row in archived where !liveIDs.contains(row.task.id) {
+            if mode == .merge, localArchive.contains(row.task.id) || localTrash.contains(row.task.id) { continue }
+            if localTrash.contains(row.task.id) { try await trashRepository.deleteForever(id: row.task.id) }
+            try await archiveRepository.archive(row.task, at: row.stampedAt)
+        }
+    }
+
+    private func restoreTrash(_ trashed: [ArchivedTask], mode: ImportMode, liveIDs: Set<String>) async throws {
+        if mode == .replace {
+            for existing in try await trashRepository.fetchAll() {
+                try await trashRepository.deleteForever(id: existing.id)
+            }
+        }
+        let archivedIDs = Set(try await archiveRepository.fetchAll().map(\.id))
+        let localTrash = Set(try await trashRepository.fetchAll().map(\.id))
+        for row in trashed where !liveIDs.contains(row.task.id) && !archivedIDs.contains(row.task.id) {
+            if localTrash.contains(row.task.id) { continue }
+            try await trashRepository.trash(row.task, at: row.stampedAt)
         }
     }
 
