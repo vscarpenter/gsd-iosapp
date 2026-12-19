@@ -15,6 +15,11 @@ public struct SyncResult: Equatable, Sendable {
     /// The server ended the session and nobody has signed in since: this run's token was refused,
     /// or an earlier refusal left this run no token. The user has to sign in again.
     public var sessionRejected = false
+    /// The token belongs to an account the app hasn't accepted for this device's tasks, so the run
+    /// sent and wrote nothing (docs/2026-12-19-account-choice-hold.md). A sync or a push also sets
+    /// `notSignedIn`, so a caller that knows nothing of this flag reads the run as one with no
+    /// session. An erase sets `error` instead: "not signed in" there means nothing to erase.
+    public var awaitingAccountChoice = false
     public var error: String?
 }
 
@@ -60,6 +65,11 @@ public actor SyncEngine {
     private let history: any SyncHistoryRepository
     private let reminders: any ReminderScheduling
     private let forgetRefusedToken: @Sendable (String) -> Void
+    /// Whether the app has accepted this account for the tasks on this device. Sign-in saves the
+    /// token before the app decides, and before the user answers when another account's tasks are
+    /// here. Until then every entry point sends and writes nothing as that account
+    /// (docs/2026-12-19-account-choice-hold.md).
+    private let accountAccepted: @Sendable (String) -> Bool
     /// This device's Default reminder, for a task whose offset is still null at push time (D-10).
     private let defaultReminder: @Sendable () -> Int
     private var isSyncing = false
@@ -81,12 +91,13 @@ public actor SyncEngine {
                 throttleMs: Int = 100,
                 history: any SyncHistoryRepository = NoopSyncHistoryRepository(),
                 reminders: any ReminderScheduling = NoopReminderScheduler(),
-                defaultReminder: @escaping @Sendable () -> Int = SyncEngine.deviceDefaultReminder) {
+                defaultReminder: @escaping @Sendable () -> Int = SyncEngine.deviceDefaultReminder,
+                accountAccepted: @escaping @Sendable (String) -> Bool) {
         self.init(client: client, tasks: tasks, queue: queue, tombstones: tombstones, cursor: cursor,
                   deviceId: deviceId, tokenProvider: tokenProvider, rawToken: rawToken,
                   forgetRefusedToken: forgetRefusedToken, fenced: true,
                   now: now, throttleMs: throttleMs, history: history, reminders: reminders,
-                  defaultReminder: defaultReminder)
+                  defaultReminder: defaultReminder, accountAccepted: accountAccepted)
     }
 
     /// Test seam for the many engine tests that never archive or trash a task or end a session.
@@ -98,12 +109,13 @@ public actor SyncEngine {
          now: @escaping @Sendable () -> Date = { Date() },
          throttleMs: Int = 100,
          history: any SyncHistoryRepository = NoopSyncHistoryRepository(),
-         defaultReminder: @escaping @Sendable () -> Int = SyncEngine.deviceDefaultReminder) {
+         defaultReminder: @escaping @Sendable () -> Int = SyncEngine.deviceDefaultReminder,
+         accountAccepted: @escaping @Sendable (String) -> Bool = { _ in true }) {
         self.init(client: client, tasks: tasks, queue: queue, tombstones: NoTombstones(), cursor: cursor,
                   deviceId: deviceId, tokenProvider: tokenProvider, rawToken: rawToken,
                   forgetRefusedToken: { _ in }, fenced: false,
                   now: now, throttleMs: throttleMs, history: history, reminders: NoopReminderScheduler(),
-                  defaultReminder: defaultReminder)
+                  defaultReminder: defaultReminder, accountAccepted: accountAccepted)
     }
 
     private init(client: PocketBaseClient, tasks: any TaskRepository, queue: any SyncQueueRepository,
@@ -113,8 +125,10 @@ public actor SyncEngine {
                  forgetRefusedToken: @escaping @Sendable (String) -> Void, fenced: Bool,
                  now: @escaping @Sendable () -> Date, throttleMs: Int,
                  history: any SyncHistoryRepository, reminders: any ReminderScheduling,
-                 defaultReminder: @escaping @Sendable () -> Int) {
+                 defaultReminder: @escaping @Sendable () -> Int,
+                 accountAccepted: @escaping @Sendable (String) -> Bool) {
         self.client = client; self.tasks = tasks; self.queue = queue; self.tombstones = tombstones
+        self.accountAccepted = accountAccepted
         self.cursor = cursor
         self.deviceId = deviceId; self.tokenProvider = tokenProvider; self.rawToken = rawToken
         self.forgetRefusedToken = forgetRefusedToken
@@ -126,6 +140,18 @@ public actor SyncEngine {
     /// The App-Group Default reminder, read when a push needs it.
     public static let deviceDefaultReminder: @Sendable () -> Int = {
         TaskStore.readNotificationSettings(from: AppGroupDefaults.shared).defaultReminder
+    }
+
+    // MARK: Account choice (docs/2026-12-19-account-choice-hold.md)
+
+    /// A sync or a push for an account the app hasn't accepted. It reads as "no session" to a
+    /// caller that doesn't know the flag, so nothing counts it as a clean sync. The run touched no
+    /// mark, cursor, queue row, or history, so the accepted run starts from the same state.
+    private static var heldForAccountChoice: SyncResult {
+        var result = SyncResult()
+        result.notSignedIn = true
+        result.awaitingAccountChoice = true
+        return result
     }
 
     // MARK: Session fence (B-14)
@@ -482,6 +508,7 @@ public actor SyncEngine {
             result.error = "Could not derive owner from auth token"   // malformed token → fail fast (don't push owner:"")
             return result
         }
+        guard accountAccepted(owner) else { return Self.heldForAccountChoice }
         let start = now()
         do {
             cursor.clearSessionEnded()                                              // a session exists, so an ended one's notice is spent
@@ -570,6 +597,7 @@ public actor SyncEngine {
         guard let owner = JWT.userId(token) else {
             result.error = "Could not derive owner from auth token"; return result
         }
+        guard accountAccepted(owner) else { return Self.heldForAccountChoice }
         let start = now()
         do {
             cursor.clearSessionEnded()               // as in sync()
@@ -615,6 +643,13 @@ public actor SyncEngine {
         }
         guard let owner = JWT.userId(token) else {
             result.error = "Could not derive owner from auth token"; return result
+        }
+        // Held as an error, never as "not signed in": the App wipes the device on that answer, and
+        // account deletion reads it as an account with nothing to erase.
+        guard accountAccepted(owner) else {
+            result.awaitingAccountChoice = true
+            result.error = "This account isn't accepted for this device's tasks yet"
+            return result
         }
         let start = now()
         do {
@@ -665,6 +700,9 @@ public actor SyncEngine {
         // write, because the awaits below can outlast a sign-out.
         let sessionAtStart = sessionOwner()
         if fenced && sessionAtStart == nil { return }
+        // An account the app hasn't accepted writes nothing here. Events missed while it waits
+        // arrive with the first sync after the choice.
+        if let sessionAtStart, !accountAccepted(sessionAtStart) { return }
         if !record.owner.isEmpty {
             guard let token = try? await tokenProvider(),
                   let owner = JWT.userId(token),

@@ -82,7 +82,7 @@ struct SyncEngineSessionRejectedTests {
                    tombstones: GRDBTombstoneRepository(db), cursor: cursor, deviceId: "dev-A",
                    tokenProvider: { try await auth.validToken() }, rawToken: { keychain.load() },
                    forgetRefusedToken: { auth.forget(refusedToken: $0) },
-                   now: { Self.now }, throttleMs: 0)
+                   now: { Self.now }, throttleMs: 0, accountAccepted: { _ in true })
     }
 
     /// A signed-in device that has synced before, holding task `a` and its queued create.

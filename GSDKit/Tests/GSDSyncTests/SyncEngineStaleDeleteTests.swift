@@ -44,7 +44,7 @@ struct SyncEngineStaleDeleteTests {
                           tasks: GRDBTaskRepository(db), queue: GRDBSyncQueueRepository(db),
                           tombstones: GRDBTombstoneRepository(db), cursor: cursor,
                           deviceId: "dev-A", tokenProvider: { Self.jwt }, rawToken: { Self.jwt },
-                          now: { Self.now }, throttleMs: 0)
+                          now: { Self.now }, throttleMs: 0, accountAccepted: { _ in true })
     }
     private func task(updatedAt: Date = archivedVersion) -> Task {
         Task(id: "a", title: "local", urgent: false, important: false,

@@ -174,7 +174,7 @@ struct LWWTests {
         let engine = SyncEngine(client: PocketBaseClient(baseURL: "https://lww.test", executor: server),
                                 tasks: tasks, queue: queue, tombstones: GRDBTombstoneRepository(db), cursor: cursor,
                                 deviceId: "ios", tokenProvider: { token }, rawToken: { token },
-                                now: { Self.syncNow }, throttleMs: 0)
+                                now: { Self.syncNow }, throttleMs: 0, accountAccepted: { _ in true })
         let local = Self.row("a", at: try #require(WireDate.parse(stamp)))
         try await tasks.upsert(local)
         clock.date = Date(timeIntervalSince1970: (Double(try Self.ms(bump)) + fraction) / 1000)

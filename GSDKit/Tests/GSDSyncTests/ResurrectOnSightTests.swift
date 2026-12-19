@@ -201,7 +201,7 @@ struct ResurrectOnSightTests {
         let engine = SyncEngine(client: PocketBaseClient(baseURL: "https://resurrect.test", executor: server),
                                 tasks: repo, queue: queue, tombstones: racer ?? GRDBTombstoneRepository(db), cursor: cursor,
                                 deviceId: "ios", tokenProvider: { Self.token }, rawToken: { Self.token },
-                                now: { Self.now }, throttleMs: 0)
+                                now: { Self.now }, throttleMs: 0, accountAccepted: { _ in true })
         let clock = Clock(Self.now)
         let store = TaskStore(repository: repo, smartViewRepository: GRDBSmartViewRepository(db),
                               archiveRepository: archive, trashRepository: trash, defaults: defaults,

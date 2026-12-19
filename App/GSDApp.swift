@@ -108,7 +108,9 @@ struct GSDApp: App {
             rawToken: { tokenStore.load() },   // no refresh: an expired or ended session can still say so
             forgetRefusedToken: { authService.forget(refusedToken: $0) },   // a 401 ends the session
             history: historyRepo,
-            reminders: scheduler)              // reconcile cancels as it removes a task
+            reminders: scheduler,              // reconcile cancels as it removes a task
+            // Nothing runs as an account SessionStore hasn't accepted for this device's tasks.
+            accountAccepted: { AccountSwitch.isAccepted($0) })
         _syncEngine = State(initialValue: syncEngine)
         // SyncCoordinator (Phase 5d) owns when sync fires (cadence/foreground/network/debounced push/SSE)
         // and the status surface; SessionStore delegates start/stop to it on sign-in/out.
@@ -218,6 +220,13 @@ struct GSDApp: App {
                     if !coordinator.isSignedIn { try? await store.runAutoArchiveSweep() }
                     _ = try? await store.runTrashRetentionSweep()
                     await store.refreshBadge()
+                    // The app quit with the account-switch dialog up, so the session is an account
+                    // nobody accepted. Ask again before the launch sync. A failed read counts as
+                    // "has tasks": asking is safe, and accepting could upload them.
+                    if session.hasUnacceptedAccount {
+                        let hasTasks = (try? await store.hasStoredTasks()) ?? true
+                        session.resumeAccountChoice(hasLocalTasks: hasTasks)
+                    }
                     coordinator.start(trigger: .launch)
                 }
                 .onChange(of: scenePhase) { _, phase in
