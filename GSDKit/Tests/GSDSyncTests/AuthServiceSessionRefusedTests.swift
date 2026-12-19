@@ -49,14 +49,22 @@ struct AuthServiceSessionRefusedTests {
                     onSessionRefused: { reports.add() })
     }
 
-    // The refresh path has always read a 403 as a refusal too.
-    @Test(arguments: [401, 403])
-    func aRefusedRefreshForgetsTheTokenAndReportsIt(status: Int) async throws {
+    @Test func aRefusedRefreshForgetsTheTokenAndReportsIt() async throws {
         let keychain = Keychain(Self.nearExpiry); let exec = Refresh(); let reports = Reports()
-        exec.status = status
+        exec.status = 401
         await #expect(throws: PocketBaseError.self) { _ = try await service(keychain, exec, reports).validToken() }
         #expect(keychain.token == nil)
         #expect(reports.count == 1)
+    }
+
+    // PocketBase refuses a token with a 401. A 403 more likely comes from something in front of
+    // the server, so it ends no session, and the token is used while it still has life left.
+    @Test func aRefreshAnswered403KeepsTheSession() async throws {
+        let keychain = Keychain(Self.nearExpiry); let exec = Refresh(); let reports = Reports()
+        exec.status = 403
+        #expect(try await service(keychain, exec, reports).validToken() == Self.nearExpiry)
+        #expect(keychain.token == Self.nearExpiry)
+        #expect(reports.count == 0)
     }
 
     @Test func aRefreshThatFailsAnotherWayReportsNothing() async throws {

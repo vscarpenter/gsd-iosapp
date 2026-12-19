@@ -115,8 +115,10 @@ public struct AuthService: Sendable {
     }
 
     /// Extend a still-valid JWT (no refresh-token). The Keychain is cleared ONLY when the server
-    /// rejects the token itself (401/403) — a transient network/server failure must not sign the
-    /// user out (offline-first: airplane mode during a refresh is routine, not a session loss).
+    /// refuses the token itself, with a 401. A transient network or server failure must not sign
+    /// the user out (offline-first: airplane mode during a refresh is routine, not a session loss).
+    /// A 403 counts as transient too: PocketBase answers a refused token with a 401, so a 403 more
+    /// likely comes from something in front of the server (the web's `refreshAuthOutcome` rule).
     ///
     /// The session can change while the request is out: a sign-out, another account's sign-in, or
     /// a second refresh of the same session that answers first. The answer belongs to the token it
@@ -135,7 +137,7 @@ public struct AuthService: Sendable {
             result = try await client.authRefresh(token: token)
         } catch {
             guard tokenStore.load() == token else { throw sessionChange() }
-            if Self.isAuthRejection(error) { tokenStore.clear(); onSessionRefused() }
+            if Self.isSessionRefusal(error) { tokenStore.clear(); onSessionRefused() }
             throw error
         }
         guard tokenStore.load() == token else { throw sessionChange() }
@@ -148,12 +150,20 @@ public struct AuthService: Sendable {
         tokenStore.load() == nil ? .notSignedIn : .sessionChanged
     }
 
+    /// Account deletion's rule: a 401 or a 403 means this session can't delete anything.
     private static func isAuthRejection(_ error: Error) -> Bool {
+        status(of: error) == 401 || status(of: error) == 403
+    }
+
+    /// The refresh call's rule: only a 401 says the server refused this token.
+    private static func isSessionRefusal(_ error: Error) -> Bool {
+        status(of: error) == 401
+    }
+
+    private static func status(of error: Error) -> Int? {
         switch error {
-        case PocketBaseError.http(let status, _), PocketBaseError.pocketBase(let status, _):
-            status == 401 || status == 403
-        default:
-            false
+        case PocketBaseError.http(let status, _), PocketBaseError.pocketBase(let status, _): status
+        default: nil
         }
     }
 

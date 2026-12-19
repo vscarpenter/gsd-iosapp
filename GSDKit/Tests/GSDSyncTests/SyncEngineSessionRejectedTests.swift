@@ -171,14 +171,23 @@ struct SyncEngineSessionRejectedTests {
     // MARK: A refusal while a token read refreshes
 
     // Near expiry every token read refreshes first, and `AuthService.refresh` forgets a token that
-    // refresh refuses before it throws. That path reads a 403 as a refusal too, as it always has.
-    @Test(arguments: [401, 403])
-    func aRefusalWhileRefreshingBeforeTheRunEndsTheSession(status: Int) async throws {
-        let stack = try await setup(token: Self.nearExpiry); stack.server.refreshStatus = status
+    // refresh refuses before it throws.
+    @Test func aRefusalWhileRefreshingBeforeTheRunEndsTheSession() async throws {
+        let stack = try await setup(token: Self.nearExpiry); stack.server.refreshStatus = 401
         let result = await stack.engine.sync(trigger: .launch)
         #expect(result.sessionRejected)
         #expect(stack.keychain.token == nil)
         #expect(await stack.engine.health(online: true).message == Self.notice)
+    }
+
+    // A 403 answered to that refresh is read as it is inside a run: no session ends.
+    @Test func aRefreshAnswered403BeforeTheRunKeepsTheSession() async throws {
+        let stack = try await setup(token: Self.nearExpiry); stack.server.refreshStatus = 403
+        let result = await stack.engine.sync(trigger: .launch)
+        #expect(!result.sessionRejected)
+        #expect(stack.keychain.token == Self.nearExpiry)
+        #expect(!stack.cursor.sessionEnded())
+        #expect(await stack.engine.health(online: true).message != Self.notice)
     }
 
     @Test func aPushOnlyRunNotesARefusedRefreshToo() async throws {

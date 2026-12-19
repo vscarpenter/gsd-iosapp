@@ -68,11 +68,14 @@ Inside a run, a 403 still ends the run and still keeps the session. PocketBase a
 token with a 401. A 403 more likely comes from something in front of the server, and the web
 reads it the same way (`isSessionRefusal` in `lib/sync/error-categorizer.ts`).
 
-The refresh path is different, and this change leaves it alone. `AuthService.refresh` has always
-forgotten the token on a 401 or a 403, and it still does, so a 403 answered to a refresh in the
-token's last seven days signs the device out and now shows the notice. The web forgets only on a
-401 there (`refreshAuthOutcome` in `lib/sync/pb-auth.ts`). Android's spec says 401 or 403 on
-purpose. Which rule the two native apps keep is the same open decision (D9 in the parity plan).
+The refresh call follows the same rule. `AuthService.refresh` used to forget the token on a 401
+or a 403. It now forgets it on a 401 only, as the web does (`refreshAuthOutcome` in
+`lib/sync/pb-auth.ts`). A 403 answered to a refresh is treated like a failed request: the stored
+token is used while it still has life left, and the next token read tries the refresh again.
+Android gets the same rule in its own change.
+
+Account deletion keeps its own rule. A 401 or a 403 there still reads as a session that can't
+delete anything, and the user is asked to sign in again.
 
 ## Evidence
 
@@ -83,7 +86,8 @@ purpose. Which rule the two native apps keep is the same open decision (D9 in th
   before the fix: a refusal another caller received, a health read that meets the refusal, a run
   with no token keeping the notice, and a sign-out while the refusal was on its way.
 - `AuthServiceSessionRefusedTests` pins when the service reports an ended session, and when it
-  doesn't: a failed refresh, a sign-out, a refusal for an older token.
+  doesn't: a failed refresh, a refresh answered with a 403, a sign-out, a refusal for an older
+  token. The 403 case failed before its change, here and in the engine's tests.
 - Eleven mutations of the new guards each fail at least one test. They cover the stored-token
   guard in `forget`, both halves of the engine's check, the two no-token reports, and the
   push-only run spending the mark.
