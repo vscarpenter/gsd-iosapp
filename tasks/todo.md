@@ -6,13 +6,13 @@ Branch `chore/release-4.1.0`, off `main` at `a448af9`. Standard tier: the versio
 - [x] xcodegen 2.49.1 also moved `LastUpgradeCheck` to 1600 and rewrote three schemes. `project.yml` caused none of that, so those changes are discarded, per `tasks/lessons.md`.
 - [x] `whats-new.json` is a byte-identical copy of the web authority. It adds Apple 4.1.0, Android 1.0.1, and web 15.4.0, and it catches up the Android 1.0.0 notes this copy was missing.
 - [x] `cd GSDKit && swift test` passes.
-- [ ] iPhone, iPad, and Mac Catalyst builds. Not run: the Xcode MCP connection in the session was stale.
+- [ ] iPhone, iPad, and Mac Catalyst builds. Not run in the session, whose Xcode connection was stale. The owner runs them with `xcodebuild`.
 
 ## Resuming From Here
 
-- **Done:** the bump and the notes, committed on `chore/release-4.1.0`. Nothing is pushed.
-- **Next:** the owner's review, then the push and the PR. Land the account hold first: #124 closed unmerged when #123's branch was deleted, and the notes name it. Then build all three targets and archive.
-- **Blocked:** the app builds, until the Xcode connection is back.
+- **Done:** the bump and the notes, open as #126.
+- **Next:** the owner's review. Merge the account hold first, #125, because the notes name it. It replaces #124, which closed unmerged when #123's branch was deleted. Then build all three targets and archive.
+- **Blocked:** nothing. The app builds are the owner's to run.
 - **Assumption:** the account hold ships in 4.1.0. If it stays out, its line comes out of the notes in all three repos.
 
 # Native sync ports: confirm before absence, guarded task writes (2026-11-19)
