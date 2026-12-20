@@ -1,3 +1,20 @@
+# Release prep: GSD 4.1.0 (47) (2026-12-20)
+
+Branch `chore/release-4.1.0`, off `main` at `a448af9`. Standard tier: the version through `scripts/bump-version.sh set 4.1.0 47`, and the What's New copy. The web side is `chore/release-15.4.0` in `gsd-taskmanager`.
+
+- [x] `project.yml` and the regenerated `project.pbxproj` say 4.1.0 (47). It's a minor bump: the quadrant header band (#108) is a visible change.
+- [x] xcodegen 2.49.1 also moved `LastUpgradeCheck` to 1600 and rewrote three schemes. `project.yml` caused none of that, so those changes are discarded, per `tasks/lessons.md`.
+- [x] `whats-new.json` is a byte-identical copy of the web authority. It adds Apple 4.1.0, Android 1.0.1, and web 15.4.0, and it catches up the Android 1.0.0 notes this copy was missing.
+- [x] `cd GSDKit && swift test` passes.
+- [ ] iPhone, iPad, and Mac Catalyst builds. Not run: the Xcode MCP connection in the session was stale.
+
+## Resuming From Here
+
+- **Done:** the bump and the notes, committed on `chore/release-4.1.0`. Nothing is pushed.
+- **Next:** the owner's review, then the push and the PR. Land the account hold first: #124 closed unmerged when #123's branch was deleted, and the notes name it. Then build all three targets and archive.
+- **Blocked:** the app builds, until the Xcode connection is back.
+- **Assumption:** the account hold ships in 4.1.0. If it stays out, its line comes out of the notes in all three repos.
+
 # Native sync ports: confirm before absence, guarded task writes (2026-11-19)
 
 Two phases, stacked. Phase A is `fix/confirm-before-absence` (`3b67bb5`). Phase B is `fix/guarded-task-writes`, on top of it, from `269910f` through the final fix wave. Spec and plan: `plans/2026-11-19-native-sync-ports.md` in the workspace root. The Android and web halves have their own worktrees. Real-server results for Phase A (both clients, failure on main and pass on the Phase A commits): `plans/2026-11-19-native-sync-ports-real-server.md`.
