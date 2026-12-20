@@ -1,5 +1,15 @@
 # Lessons
 
+## `release.sh` ignores a flag it doesn't know (2026-12-20)
+
+The owner typed `--nobump` for the iOS run. The script's argument loop skips anything it doesn't
+recognize, so the default applied and the build went from 50 to 51. The Mac run used
+`--no-bump` and reused 51. Both uploads carried a build number the commit didn't have.
+
+**Rule:** after a release run, read the build from App Store Connect and from
+`scripts/bump-version.sh`, and commit the number that uploaded. Don't assume the run used the
+number in the commit.
+
 ## Read App Store Connect's builds before choosing a build number (2026-12-20)
 
 `release.sh` bumps the build, uploads, and doesn't commit the bump. On Nov. 27 the owner uploaded

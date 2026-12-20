@@ -1,4 +1,4 @@
-# Release: GSD 4.1.0 (50) to App Store Connect (2026-12-20)
+# Release: GSD 4.1.0 (51) to App Store Connect (2026-12-20)
 
 Branch `chore/release-4.1.0-build-50`, off `main` at `de8db7e`. The owner asked for a build and an upload to the iOS and Mac App Stores. Standard tier: the build number through `scripts/bump-version.sh set 4.1.0 50`, then the two `release.sh` runs.
 
@@ -6,18 +6,18 @@ Branch `chore/release-4.1.0-build-50`, off `main` at `de8db7e`. The owner asked 
 - [x] The owner's `git pull` left a half-applied autostash, with 47 against 49 in `project.yml` and `project.pbxproj`. Both files went back to the commit, and the bump is `22ec423`. The owner's other stashed edits, `whatsnew.txt` and three schemes, are uncommitted in the tree again, byte for byte. `stash@{0}` still holds the original.
 - [x] `cd GSDKit && swift test` passes 1,430 tests.
 - [x] Release builds with signing off succeed for iOS devices and Mac Catalyst, with no errors. Both apps report 4.1.0 (50). The iOS app embeds the widgets, the share extension, and the watch app. Logs: `build/verify-4.1.0-50-ios.log` and `build/verify-4.1.0-50-mac.log`.
-- [ ] iOS upload: `scripts/release.sh --no-bump`. The owner runs it from Terminal.app or iTerm, because a Rex pane can't code-sign (`tasks/lessons.md`).
-- [ ] Mac upload: `scripts/release.sh --mac --no-bump`, after the iOS run.
-- [ ] Both builds show as VALID in App Store Connect.
+- [x] iOS upload. The owner ran it from a terminal with keychain access, because a Rex pane can't code-sign (`tasks/lessons.md`). The command was typed `--nobump`, which `release.sh` ignores, so the script bumped the build to 51 and uploaded 4.1.0 (51).
+- [x] Mac upload: `scripts/release.sh --mac --no-bump`, after the iOS run. It reused 51.
+- [x] App Store Connect shows 4.1.0 (51) as VALID on iOS and on the Mac. Build 50 never uploaded. No source file differed from the branch head at build time, and `528f480` records build 51.
 
 ## Resuming From Here
 
-- **Done:** the bump to 4.1.0 (50) and the checks above, open as #127.
-- **Next (owner):** the two `release.sh` runs, in that order, because both reuse `build/GSD.xcarchive`. Keep `--no-bump`, or the build becomes 51. Then review and merge #127, and tag `v4.1.0` on the merged `main`. In App Store Connect, create the 4.1.0 version, attach build 50, paste the What's New text, and submit.
-- **Blocked:** code signing from a Rex pane. The first archive attempt failed there with `errSecInternalComponent`.
+- **Done:** both uploads. App Store Connect holds 4.1.0 (51), VALID, on iOS and the Mac. The branch records build 51 in `528f480`.
+- **Next (owner):** review and merge #127, and tag `v4.1.0` on the merged `main`. In App Store Connect, create the 4.1.0 version, attach build 51, paste the What's New text, and submit.
+- **Blocked:** nothing. Code signing from a Rex pane still fails with `errSecInternalComponent`, so the next release needs the same handoff.
 - **Open:** no simulator ran the app, because this Mac has no iOS simulator runtime installed, only watchOS 27.0. `whatsnew.txt` still holds the 4.0 store text. The store never got 4.0.1, so the 4.1.0 store copy should cover its iPad column fix too. The newest tag on the remote is `v3.9.0`: `v4.0` exists only in this clone, and `v4.0.1` doesn't exist.
-- **Changed from the plan:** the Nov. 27 archive and export are renamed to `build/GSD-4.1.0-49-mac.xcarchive` and `build/export-4.1.0-49-mac`, so the release script's cleanup deleted nothing.
-- **Assumption:** the marketing version stays 4.1.0, because the in-app What's New notes name it. Builds 48 and 49 never ship.
+- **Changed from the plan:** the Nov. 27 archive and export are renamed to `build/GSD-4.1.0-49-mac.xcarchive` and `build/export-4.1.0-49-mac`, so the release script's cleanup deleted nothing. The build is 51, where the plan said 50.
+- **Assumption:** the marketing version stays 4.1.0, because the in-app What's New notes name it. Builds 48 and 49 never ship. `release.sh` skips a flag it doesn't know, and a one-line check would make it stop on a typo.
 
 # Release prep: GSD 4.1.0 (47) (2026-12-20)
 
