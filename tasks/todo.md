@@ -12,8 +12,8 @@ Branch `chore/release-4.1.0-build-50`, off `main` at `de8db7e`. The owner asked 
 
 ## Resuming From Here
 
-- **Done:** the bump to 4.1.0 (50) and the checks above. The branch is local and not pushed.
-- **Next (owner):** the two `release.sh` runs, in that order, because both reuse `build/GSD.xcarchive`. Keep `--no-bump`, or the build becomes 51. Then push the branch and open the pull request, and tag `v4.1.0` on the merged `main`. In App Store Connect, create the 4.1.0 version, attach build 50, paste the What's New text, and submit.
+- **Done:** the bump to 4.1.0 (50) and the checks above, open as #127.
+- **Next (owner):** the two `release.sh` runs, in that order, because both reuse `build/GSD.xcarchive`. Keep `--no-bump`, or the build becomes 51. Then review and merge #127, and tag `v4.1.0` on the merged `main`. In App Store Connect, create the 4.1.0 version, attach build 50, paste the What's New text, and submit.
 - **Blocked:** code signing from a Rex pane. The first archive attempt failed there with `errSecInternalComponent`.
 - **Open:** no simulator ran the app, because this Mac has no iOS simulator runtime installed, only watchOS 27.0. `whatsnew.txt` still holds the 4.0 store text. The store never got 4.0.1, so the 4.1.0 store copy should cover its iPad column fix too. The newest tag on the remote is `v3.9.0`: `v4.0` exists only in this clone, and `v4.0.1` doesn't exist.
 - **Changed from the plan:** the Nov. 27 archive and export are renamed to `build/GSD-4.1.0-49-mac.xcarchive` and `build/export-4.1.0-49-mac`, so the release script's cleanup deleted nothing.

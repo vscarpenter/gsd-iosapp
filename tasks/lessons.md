@@ -12,7 +12,7 @@ version conflict between that commit and the autostashed bump.
 number above the highest one on either platform. Commit the bump first, then upload with
 `release.sh --no-bump`, so every uploaded build maps to a commit.
 
-## A Rex pane can't code-sign (2026-12-20)
+## A Rex pane can't use the login keychain (2026-12-20)
 
 Since Nov. 29, the Rex server runs as a LaunchDaemon
 (`/Library/LaunchDaemons/dev.vinny.rex-server.plist`). Its panes run as the owner but in
@@ -23,6 +23,10 @@ which ruled out the certificates.
 
 The archive stops at that first signing step, before the app target compiles. A failed archive
 is no evidence that the app builds.
+
+`git push` over HTTPS fails there for the same reason: both credential helpers read the
+keychain. The GitHub CLI keeps its login in a file, so it can stand in for one push:
+`git -c credential.helper= -c credential.helper='!gh auth git-credential' push`.
 
 **Rule:** run `launchctl managername` before a release. `Aqua` can sign, and anything else
 can't. From a Rex pane, do the bump, the tests, and the commit, then verify the compile with
