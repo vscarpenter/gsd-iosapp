@@ -28,6 +28,8 @@ xcodebuild -project GSD.xcodeproj -scheme GSD \
 
 iPhone and iPad are co-equal targets — build both before considering UI work done. A local Catalyst build verifies compilation + `.appex` embedding; share-extension *runtime* behavior (Share-menu registration, what Safari hands the extension) is owner-verified with a signed build in /Applications — Catalyst does NOT honor `WebPage` activation / JS preprocessing, and `scenePhase .active` is unreliable there (see project memory). Per-phase verification has historically been a `simctl` install-launch-screenshot smoke test (the App target has no unit-test target; app-layer glue is verified by build + smoke, the logic it calls is verified by `swift test`).
 
+**Verify:** run the `verify` skill (`.claude/skills/verify/SKILL.md`) before committing a behavior change. It covers which UI test to run, how to launch the app without touching real data, and what only the owner can check.
+
 **Lint:** no linter is configured in-repo (no `.swiftlint.yml` / `.swiftformat`); `swift test` plus a clean `xcodebuild` are the gates.
 
 Deployment target is iOS 26.0; Swift language version 6.0 (the SwiftPM manifest needs `swift-tools-version: 6.2` for the `.iOS(.v26)` platform enum). Swift 6 strict concurrency is on — expect `Sendable` / actor-isolation diagnostics, not warnings to wave through.
