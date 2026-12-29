@@ -139,6 +139,11 @@ struct SettingsView: View {
                 .foregroundStyle(Surface.ink)   // navigation reads ink, not tide; chevron stays system gray
                 signOutButton
                 signOutEverywhereButton
+                if session.signOutEverywhereFailed {
+                    Text(String(localized: "Couldn't sign out everywhere. You're still signed in. Check your connection and try again."))
+                        .font(.footnote)
+                        .foregroundStyle(Surface.alert)
+                }
                 Button(role: .destructive) {
                     showDeleteAccount = true
                 } label: {

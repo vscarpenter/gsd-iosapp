@@ -17,7 +17,9 @@ assistant token. This app couldn't.
 ## Sign Out
 
 `SyncEngine.unsyncedCount()` counts every queued change, including the ones that failed.
-`pendingCount()` leaves those out. At zero, Sign Out acts at once, as before. Above zero it asks:
+`pendingCount()` leaves those out. If a change can't be read, it counts the tasks with changes
+instead, because a zero would skip the warning. At zero, Sign Out acts at once, as before. Above
+zero it asks:
 
 > **3 changes haven't synced**
 > Edits stay on this device and upload the next time you sign in. Tasks you deleted may come back.
@@ -46,6 +48,13 @@ The 401 row covers a lost reply. The first try works, the phone never hears, and
 refused because it worked. An expired token is refused either way, so its 401 proves nothing and
 the user stays signed in. The web's `signOutEverywhere` follows the same rules.
 
+"You're still signed in" shows only while that's true. After a lost reply, the next sync's 401 ends
+the session, and the failure text goes with it.
+
+Changing the key also makes the server refuse a sync that is already out. When that refusal lands
+after the sign-out, the run reports "not signed in", the same as any run a sign-out stops. It shows
+no sync error and leaves no history row.
+
 The web discards its queue on sign-out. This app keeps the queue, so its dialog adds the unsynced
 count.
 
@@ -59,4 +68,5 @@ another account's didn't, and the sign-in hooks still answered.
 
 - `SignOutEverywhereTests`: every row of the table, and a signed-out device that asks nothing.
 - `SignOutCopyTests`: the wording.
-- `SyncEngineHealthTests.unsyncedCountIncludesFailedChanges`: the count.
+- `SyncEngineSessionRejectedTests.aRefusalAfterASignOutIsNotASyncError`: the late refusal.
+- `SyncEngineHealthTests`: the count, with failed changes and with one that can't be read.

@@ -1,5 +1,6 @@
 import Testing
 import Foundation
+import GRDB
 @testable import GSDSync
 @testable import GSDWire
 import GSDStore
@@ -56,5 +57,15 @@ struct SyncEngineHealthTests {
         try await queue.enqueue(SyncQueueItem(id: "q3", taskId: "c", operation: .update, timestamp: 3, status: .failed))
         #expect(await eng.unsyncedCount() == 3)
         #expect(await eng.pendingCount() == 2)
+    }
+
+    // A row this build can't decode also blocks every push, so a zero here would sign out without a
+    // warning just when nothing can upload.
+    @Test func unsyncedCountIncludesAChangeItCannotRead() async throws {
+        let db = try AppDatabase.inMemory(); let queue = GRDBSyncQueueRepository(db)
+        try await queue.enqueue(SyncQueueItem(id: "q1", taskId: "a", operation: .update, timestamp: 1))
+        try await db.writer.write { try $0.execute(sql: "UPDATE syncQueue SET payload = 'unreadable'") }
+        await #expect(throws: (any Error).self) { try await queue.all() }
+        #expect(await engine(db).unsyncedCount() == 1)
     }
 }
