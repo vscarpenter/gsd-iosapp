@@ -489,6 +489,7 @@ Port the web's grouped settings into native `Form`/`List` sections:
 - **Appearance** — theme (Light / Dark / System); show-completed toggle.
 - **Notifications** — master enable; default reminder (15m / 30m / 1h / 2h / 1d); sound; quiet hours (start/end); OS permission status + request affordance.
 - **Cloud Sync** — enable/disable; sign in/out (Google / GitHub / Sign in with Apple); current account; auto-sync interval; manual "Sync now"; link to Sync History; pending/last-sync status.
+  - **Sign-out** (amended 2026-12-29, `docs/2026-12-29-safer-sign-out.md`): Sign Out asks first when any change hasn't synced, counting failed ones. **Sign Out Everywhere** always asks, then ends every session for the account through `DELETE /api/gsd/sessions`. Neither one removes tasks or queued changes from the device.
 - **Archive** — auto-archive toggle; archive-after (30 / 60 / 90 days); "Archive now."
 - **Data & Storage** — export; import; erase all (guarded).
 - **About** — version, privacy summary, links, re-show onboarding.

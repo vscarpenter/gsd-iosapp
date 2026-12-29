@@ -3,6 +3,7 @@ import CoreSpotlight
 import GSDModel
 import GSDStore
 import GSDSnapshot
+import GSDSync
 
 /// Adaptive root. Compact (iPhone): a TabView (Matrix · Browse · Dashboard). Regular (iPad):
 /// a NavigationSplitView (sidebar Matrix + Dashboard + Smart Views → detail grid / filtered list).
@@ -140,7 +141,9 @@ struct ContentView: View {
                 }
                 Button(String(localized: "Cancel"), role: .cancel) { session.resolveAccountSwitch(.cancel) }
             } message: {
-                Text(String(localized: "You signed in as \(session.pendingAccountSwitch?.newEmail ?? String(localized: "a different account")), but this device has tasks from a previous account. Keep them and sync them to this account, or start fresh?"))
+                let question = String(localized: "You signed in as \(session.pendingAccountSwitch?.newEmail ?? String(localized: "a different account")), but this device has tasks from a previous account. Keep them and sync them to this account, or start fresh?")
+                let note = SignOutCopy.startFreshNote(unsynced: session.pendingAccountSwitch?.unsyncedCount ?? 0)
+                Text([question, note].compactMap { $0 }.joined(separator: "\n\n"))
             }
     }
 

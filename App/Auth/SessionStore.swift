@@ -26,6 +26,8 @@ final class SessionStore {
     struct PendingAccountSwitch: Equatable {
         let newOwnerId: String
         let newEmail: String?
+        /// Changes the previous account never received. "Start fresh" erases them.
+        let unsyncedCount: Int
     }
     private(set) var pendingAccountSwitch: PendingAccountSwitch?
 
@@ -103,6 +105,27 @@ final class SessionStore {
         coordinator?.signedOut()   // tear down + reset cursor; local tasks kept
     }
 
+    /// Ends every session for the account, then signs out here. When the server can't confirm that the
+    /// other sessions ended, this device stays signed in and says so.
+    func signOutEverywhere() async {
+        inProgress = true; lastError = nil
+        defer { inProgress = false }
+        do {
+            let ended = try await auth.signOutEverywhere()
+            signOut()
+            if ended == .thisDeviceOnly {
+                lastError = String(localized: "Signed out on this device. This server can't end your other sessions.")
+            }
+        } catch AuthError.notSignedIn {
+            signOut()   // the session ended first, so only this device's own state is left to clear
+        } catch {
+            lastError = String(localized: "Couldn't sign out everywhere. You're still signed in. Check your connection and try again.")
+        }
+    }
+
+    /// How many changes a sign-out would leave unsynced.
+    func unsyncedCount() async -> Int { await coordinator?.unsyncedCount() ?? 0 }
+
     /// In-app account deletion (App Store 5.1.1(v)). `AccountDeleter` tries `DELETE /api/gsd/account`
     /// first and falls back to erasing remote tasks then the user record only on a 404. Local
     /// teardown happens ONLY after the remote delete is confirmed, so a failure leaves local data
@@ -158,7 +181,8 @@ final class SessionStore {
             coordinator?.start(trigger: .signIn)
         case .prompt:
             pendingAccountSwitch = PendingAccountSwitch(newOwnerId: result.record.id,
-                                                        newEmail: result.record.email)
+                                                        newEmail: result.record.email,
+                                                        unsyncedCount: await unsyncedCount())
         }
     }
 
@@ -174,14 +198,15 @@ final class SessionStore {
     func resumeAccountChoice() async {
         guard pendingAccountSwitch == nil, unacceptedOwner != nil else { return }
         let hasTasks = await hasLocalActiveTasks()
-        // Checked again after the read: a sign-out or a sign-in can land while it runs.
+        let unsynced = await unsyncedCount()
+        // Checked again after the reads: a sign-out or a sign-in can land while they run.
         guard pendingAccountSwitch == nil, let owner = unacceptedOwner else { return }
         switch AccountSwitch.evaluate(lastOwnerId: AccountSwitch.acceptedOwner(), newOwnerId: owner,
                                       hasLocalActiveTasks: hasTasks) {
         case .proceed:
             AccountSwitch.accept(owner)
         case .prompt:
-            pendingAccountSwitch = PendingAccountSwitch(newOwnerId: owner, newEmail: email)
+            pendingAccountSwitch = PendingAccountSwitch(newOwnerId: owner, newEmail: email, unsyncedCount: unsynced)
         }
     }
 
