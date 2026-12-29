@@ -1,6 +1,13 @@
 import Foundation
 import GSDWire
 
+/// What `AuthService.signOutEverywhere` did.
+public enum SessionsEnded: Equatable, Sendable {
+    case everywhere
+    /// The server has no route to end sessions, so only this device signed out.
+    case thisDeviceOnly
+}
+
 /// Stateful-PKCE auth orchestration over the seams (§8). Stateless across calls — per-attempt
 /// `{state, codeVerifier}` are LOCAL to `signIn`, never cached. `public`. PROBE-VERIFIED (17/17).
 public struct AuthService: Sendable {
@@ -46,6 +53,29 @@ public struct AuthService: Sendable {
     }
 
     public func signOut() { tokenStore.clear() }
+
+    /// Ends every session for the account, then signs out here. PocketBase tokens are stateless, so the
+    /// server ends them all at once by changing the account's token key. The rules match the web's
+    /// `signOutEverywhere` (docs/2026-12-29-safer-sign-out.md).
+    ///
+    /// Any answer that leaves the other sessions in doubt throws and keeps this one, so nobody believes
+    /// a lost phone is signed out when it isn't. The stored token is sent as is: a refresh first would
+    /// only mint another token for the server to end.
+    public func signOutEverywhere() async throws -> SessionsEnded {
+        guard let token = tokenStore.load() else { throw AuthError.notSignedIn }
+        let ended: SessionsEnded
+        do {
+            try await client.sendNoContent(client.authedRequest(path: "/api/gsd/sessions", method: "DELETE", token: token))
+            ended = .everywhere
+        } catch where Self.status(of: error) == 404 {
+            ended = .thisDeviceOnly
+        } catch where Self.isSessionRefusal(error) && !JWT.expiresWithin(0, of: token, now: now()) {
+            // The key has already changed, for example when an earlier try worked and its reply was lost.
+            ended = .everywhere
+        }
+        tokenStore.clear()
+        return ended
+    }
 
     /// Forget a token the server refused, so the device reads as signed out and Settings offers
     /// sign-in again. Only that token goes: a sign-in may have stored a newer one while the refusal

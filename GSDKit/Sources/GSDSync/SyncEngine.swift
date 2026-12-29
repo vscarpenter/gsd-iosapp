@@ -958,6 +958,10 @@ public actor SyncEngine {
     /// Pending push count for the status chip.
     public func pendingCount() async -> Int { (try? await queue.pending().count) ?? 0 }
 
+    /// Every change the server doesn't have yet, for the sign-out warning. Unlike `pendingCount`, it
+    /// includes the ones that failed.
+    public func unsyncedCount() async -> Int { (try? await queue.all().count) ?? 0 }
+
     /// Compute current health (§7.7) from the queue + token + reachability (the App supplies `online`).
     /// Falls back to `rawToken` when validation throws — an expired-but-present session must still
     /// surface its expiry (that's exactly the state "session expired — sign in again" describes).

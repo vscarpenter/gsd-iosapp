@@ -45,4 +45,16 @@ struct SyncEngineHealthTests {
                              history: GRDBSyncHistoryRepository(db))
         #expect(await eng.pendingCount() == 2)
     }
+
+    // Sign Out warns about everything a sign-out leaves behind, so a change that gave up counts too.
+    @Test func unsyncedCountIncludesFailedChanges() async throws {
+        let db = try AppDatabase.inMemory(); let queue = GRDBSyncQueueRepository(db)
+        let eng = engine(db)
+        #expect(await eng.unsyncedCount() == 0)
+        try await queue.enqueue(SyncQueueItem(id: "q1", taskId: "a", operation: .update, timestamp: 1))
+        try await queue.enqueue(SyncQueueItem(id: "q2", taskId: "b", operation: .delete, timestamp: 2))
+        try await queue.enqueue(SyncQueueItem(id: "q3", taskId: "c", operation: .update, timestamp: 3, status: .failed))
+        #expect(await eng.unsyncedCount() == 3)
+        #expect(await eng.pendingCount() == 2)
+    }
 }
