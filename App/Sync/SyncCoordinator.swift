@@ -157,6 +157,9 @@ final class SyncCoordinator {
     /// Manual "Sync Now" + pull-to-refresh.
     func syncNow() async { await runSync(trigger: .manual) }
 
+    /// How many changes the server doesn't have yet, read fresh for the sign-out warning.
+    func unsyncedCount() async -> Int { await engine.unsyncedCount() }
+
     /// One full sync inside a `BGAppRefreshTask` window (§9.4), so a share-captured task reaches the
     /// server before the app is next opened. The window is short and the database is re-suspended
     /// when it ends, so this cancels any debounced push the drain just scheduled (its 1.5 s timer

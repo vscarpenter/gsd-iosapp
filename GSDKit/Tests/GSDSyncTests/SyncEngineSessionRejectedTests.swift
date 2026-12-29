@@ -82,7 +82,7 @@ struct SyncEngineSessionRejectedTests {
                    tombstones: GRDBTombstoneRepository(db), cursor: cursor, deviceId: "dev-A",
                    tokenProvider: { try await auth.validToken() }, rawToken: { keychain.load() },
                    forgetRefusedToken: { auth.forget(refusedToken: $0) },
-                   now: { Self.now }, throttleMs: 0, accountAccepted: { _ in true })
+                   now: { Self.now }, throttleMs: 0, history: GRDBSyncHistoryRepository(db), accountAccepted: { _ in true })
     }
 
     /// A signed-in device that has synced before, holding task `a` and its queued create.
@@ -166,6 +166,18 @@ struct SyncEngineSessionRejectedTests {
         #expect(!result.sessionRejected)
         #expect(!stack.cursor.sessionEnded())
         #expect(await stack.engine.health(online: true).message != Self.notice)
+    }
+
+    // Signing out everywhere makes the server refuse a run that's already out, and that 401 usually
+    // lands after the sign-out. The user ended that run, so it isn't a sync error and leaves no row.
+    @Test(arguments: [false, true])
+    func aRefusalAfterASignOutIsNotASyncError(pushOnly: Bool) async throws {
+        let stack = try await setup(); stack.server.refreshStatus = 401
+        stack.server.duringRefresh = { stack.keychain.token = nil }
+        let result = pushOnly ? await stack.engine.pushNow() : await stack.engine.sync(trigger: .manual)
+        #expect(result.notSignedIn && result.error == nil && !result.sessionRejected)
+        #expect(try await GRDBSyncHistoryRepository(stack.db).recent(limit: 10).isEmpty)
+        #expect(try await stack.queue.pending().map(\.id) == ["c1"])
     }
 
     // MARK: A refusal while a token read refreshes

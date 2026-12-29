@@ -162,9 +162,11 @@ public actor SyncEngine {
     /// not the database, so a sign-out can still land during the write itself, and that one write
     /// goes through. A nil `owner` is a test calling a phase directly, with no run to fence.
     private func fence(_ owner: String?) throws {
-        guard fenced, let owner, sessionOwner() != owner else { return }
+        guard let owner, sessionChanged(from: owner) else { return }
         throw StaleSyncSession()
     }
+
+    private func sessionChanged(from owner: String) -> Bool { fenced && sessionOwner() != owner }
 
     private static let epoch = "1970-01-01 00:00:00.000Z"
 
@@ -557,8 +559,12 @@ public actor SyncEngine {
         } catch is StaleSyncSession {
             result.notSignedIn = true   // the session ended, so there's no sync outcome to report or record
         } catch {
-            result.error = String("\(error)".prefix(200))
             endSessionIfRefused(error, token: token, into: &result)
+            if !result.sessionRejected, sessionChanged(from: owner) {
+                result.notSignedIn = true   // refused because the user signed out: the same as StaleSyncSession
+                return result
+            }
+            result.error = String("\(error)".prefix(200))
             await record(trigger: trigger, result: result, conflicts: 0, start: start)
         }
         return result
@@ -609,8 +615,12 @@ public actor SyncEngine {
         } catch is StaleSyncSession {
             result.notSignedIn = true   // see sync()
         } catch {
-            result.error = String("\(error)".prefix(200))
             endSessionIfRefused(error, token: token, into: &result)
+            if !result.sessionRejected, sessionChanged(from: owner) {
+                result.notSignedIn = true   // refused because the user signed out: the same as StaleSyncSession
+                return result
+            }
+            result.error = String("\(error)".prefix(200))
             await record(trigger: trigger, result: result, conflicts: 0, start: start)
         }
         return result
@@ -957,6 +967,14 @@ public actor SyncEngine {
 
     /// Pending push count for the status chip.
     public func pendingCount() async -> Int { (try? await queue.pending().count) ?? 0 }
+
+    /// Every change the server doesn't have yet, for the sign-out warning. Unlike `pendingCount`, it
+    /// includes the ones that failed. If a change can't be read, it counts the tasks with changes
+    /// instead, because a zero would skip the warning.
+    public func unsyncedCount() async -> Int {
+        if let changes = try? await queue.all() { return changes.count }
+        return (try? await queue.allTaskIds().count) ?? 0
+    }
 
     /// Compute current health (§7.7) from the queue + token + reachability (the App supplies `online`).
     /// Falls back to `rawToken` when validation throws — an expired-but-present session must still

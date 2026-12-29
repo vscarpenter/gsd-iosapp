@@ -12,6 +12,9 @@ final class SessionStore {
     private(set) var email: String?
     private(set) var inProgress = false
     private(set) var lastError: String?
+    /// The last "Sign Out Everywhere" couldn't be confirmed. Settings says "You're still signed in",
+    /// so it shows this only while that's true: a later sync can still end the session.
+    private(set) var signOutEverywhereFailed = false
     /// What to tell the user about which account they landed on, or nil when there is
     /// nothing worth saying (Google/GitHub). Reset on sign-out.
     ///
@@ -26,6 +29,8 @@ final class SessionStore {
     struct PendingAccountSwitch: Equatable {
         let newOwnerId: String
         let newEmail: String?
+        /// Changes the previous account never received. "Start fresh" erases them.
+        let unsyncedCount: Int
     }
     private(set) var pendingAccountSwitch: PendingAccountSwitch?
 
@@ -73,7 +78,7 @@ final class SessionStore {
     /// `client_id`). Silent on cancel, generic banner otherwise. Sets `accountNote` so any Apple
     /// sign-in surfaces the §8.4 "separate account" hint, not only a "Hide My Email" one.
     func signIn(provider: String) async {
-        inProgress = true; lastError = nil
+        inProgress = true; lastError = nil; signOutEverywhereFailed = false
         defer { inProgress = false }
         // Before the token exists, so no sync or push can run ahead of the sign-in drop.
         await coordinator?.beginSignIn(previousOwner: AccountSwitch.acceptedOwner())
@@ -93,6 +98,7 @@ final class SessionStore {
 
     func signOut() {
         auth.signOut()
+        signOutEverywhereFailed = false
         email = nil
         accountNote = nil
         pendingAccountSwitch = nil
@@ -102,6 +108,27 @@ final class SessionStore {
         // next sign-in detect an account switch (Fix C).
         coordinator?.signedOut()   // tear down + reset cursor; local tasks kept
     }
+
+    /// Ends every session for the account, then signs out here. When the server can't confirm that the
+    /// other sessions ended, this device stays signed in and says so.
+    func signOutEverywhere() async {
+        inProgress = true; lastError = nil; signOutEverywhereFailed = false
+        defer { inProgress = false }
+        do {
+            let ended = try await auth.signOutEverywhere()
+            signOut()
+            if ended == .thisDeviceOnly {
+                lastError = String(localized: "Signed out on this device. This server can't end your other sessions.")
+            }
+        } catch AuthError.notSignedIn {
+            signOut()   // the session ended first, so only this device's own state is left to clear
+        } catch {
+            signOutEverywhereFailed = true
+        }
+    }
+
+    /// How many changes a sign-out would leave unsynced.
+    func unsyncedCount() async -> Int { await coordinator?.unsyncedCount() ?? 0 }
 
     /// In-app account deletion (App Store 5.1.1(v)). `AccountDeleter` tries `DELETE /api/gsd/account`
     /// first and falls back to erasing remote tasks then the user record only on a 404. Local
@@ -158,7 +185,8 @@ final class SessionStore {
             coordinator?.start(trigger: .signIn)
         case .prompt:
             pendingAccountSwitch = PendingAccountSwitch(newOwnerId: result.record.id,
-                                                        newEmail: result.record.email)
+                                                        newEmail: result.record.email,
+                                                        unsyncedCount: await unsyncedCount())
         }
     }
 
@@ -174,14 +202,15 @@ final class SessionStore {
     func resumeAccountChoice() async {
         guard pendingAccountSwitch == nil, unacceptedOwner != nil else { return }
         let hasTasks = await hasLocalActiveTasks()
-        // Checked again after the read: a sign-out or a sign-in can land while it runs.
+        let unsynced = await unsyncedCount()
+        // Checked again after the reads: a sign-out or a sign-in can land while they run.
         guard pendingAccountSwitch == nil, let owner = unacceptedOwner else { return }
         switch AccountSwitch.evaluate(lastOwnerId: AccountSwitch.acceptedOwner(), newOwnerId: owner,
                                       hasLocalActiveTasks: hasTasks) {
         case .proceed:
             AccountSwitch.accept(owner)
         case .prompt:
-            pendingAccountSwitch = PendingAccountSwitch(newOwnerId: owner, newEmail: email)
+            pendingAccountSwitch = PendingAccountSwitch(newOwnerId: owner, newEmail: email, unsyncedCount: unsynced)
         }
     }
 

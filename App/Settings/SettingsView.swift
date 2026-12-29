@@ -31,6 +31,10 @@ struct SettingsView: View {
     @State private var authIsDenied = false
 
     @State private var showDeleteAccount = false
+    @State private var showSignOutWarning = false
+    @State private var showSignOutEverywhere = false
+    /// Read when the user taps, so an open dialog can't count down to zero.
+    @State private var unsyncedCount = 0
     /// Palette "Send feedback" pushes the Feedback screen via `.gsdShowFeedback`.
     @State private var showFeedback = false
 
@@ -133,10 +137,12 @@ struct SettingsView: View {
                     Label(String(localized: "Sync History"), systemImage: "clock.arrow.circlepath")
                 }
                 .foregroundStyle(Surface.ink)   // navigation reads ink, not tide; chevron stays system gray
-                Button(role: .destructive) {
-                    session.signOut()
-                } label: {
-                    Label(String(localized: "Sign Out"), systemImage: "rectangle.portrait.and.arrow.right")
+                signOutButton
+                signOutEverywhereButton
+                if session.signOutEverywhereFailed {
+                    Text(String(localized: "Couldn't sign out everywhere. You're still signed in. Check your connection and try again."))
+                        .font(.footnote)
+                        .foregroundStyle(Surface.alert)
                 }
                 Button(role: .destructive) {
                     showDeleteAccount = true
@@ -205,6 +211,48 @@ struct SettingsView: View {
             Button(String(localized: "Cancel"), role: .cancel) {}
         } message: {
             Text(String(localized: "This permanently deletes your account and every task synced to it. This can't be undone."))
+        }
+    }
+
+    /// Signs out at once when everything has synced, and asks first when something hasn't.
+    private var signOutButton: some View {
+        Button(role: .destructive) {
+            _Concurrency.Task {
+                unsyncedCount = await session.unsyncedCount()
+                if unsyncedCount == 0 { session.signOut() } else { showSignOutWarning = true }
+            }
+        } label: {
+            Label(String(localized: "Sign Out"), systemImage: "rectangle.portrait.and.arrow.right")
+        }
+        .disabled(session.inProgress)
+        .confirmationDialog(SignOutCopy.unsyncedTitle(count: unsyncedCount),
+                            isPresented: $showSignOutWarning, titleVisibility: .visible) {
+            Button(String(localized: "Sync Now")) { _Concurrency.Task { await session.syncNow() } }
+            Button(String(localized: "Sign Out Anyway"), role: .destructive) { session.signOut() }
+            Button(String(localized: "Cancel"), role: .cancel) {}
+        } message: {
+            Text(SignOutCopy.unsyncedBody)
+        }
+    }
+
+    private var signOutEverywhereButton: some View {
+        Button(role: .destructive) {
+            _Concurrency.Task {
+                unsyncedCount = await session.unsyncedCount()
+                showSignOutEverywhere = true
+            }
+        } label: {
+            Label(String(localized: "Sign Out Everywhere…"), systemImage: "macbook.and.iphone")
+        }
+        .disabled(session.inProgress)
+        .confirmationDialog(String(localized: "Sign out everywhere?"),
+                            isPresented: $showSignOutEverywhere, titleVisibility: .visible) {
+            Button(String(localized: "Sign Out Everywhere"), role: .destructive) {
+                _Concurrency.Task { await session.signOutEverywhere() }
+            }
+            Button(String(localized: "Cancel"), role: .cancel) {}
+        } message: {
+            Text(SignOutCopy.everywhereBody(unsynced: unsyncedCount))
         }
     }
 
