@@ -67,6 +67,8 @@ struct TaskStoreDataTests {
         let base: GRDBTaskRepository
         init(_ base: GRDBTaskRepository) { self.base = base }
         func upsert(_ task: Task) async throws { try await base.upsert(task) }
+        func upsert(_ task: Task, queueing makeItem: @Sendable (Task) -> SyncQueueItem) async throws -> Task { try await base.upsert(task, queueing: makeItem) }
+        func upsertIfUnchanged(_ task: Task, since updatedAt: Date?) async throws -> Bool { try await base.upsertIfUnchanged(task, since: updatedAt) }
         func fetchAll() async throws -> [Task] { try await base.fetchAll() }
         func fetch(id: String) async throws -> Task? { try await base.fetch(id: id) }
         func setNotifyBeforeIfNull(id: String, value: Int) async throws { try await base.setNotifyBeforeIfNull(id: id, value: value) }
@@ -87,6 +89,8 @@ struct TaskStoreDataTests {
         let base: GRDBTaskRepository, pulled: Task
         init(_ base: GRDBTaskRepository, pulled: Task) { self.base = base; self.pulled = pulled }
         func upsert(_ task: Task) async throws { try await base.upsert(task) }
+        func upsert(_ task: Task, queueing makeItem: @Sendable (Task) -> SyncQueueItem) async throws -> Task { try await base.upsert(task, queueing: makeItem) }
+        func upsertIfUnchanged(_ task: Task, since updatedAt: Date?) async throws -> Bool { try await base.upsertIfUnchanged(task, since: updatedAt) }
         func fetchAll() async throws -> [Task] { try await base.fetchAll() }
         func fetch(id: String) async throws -> Task? { try await base.fetch(id: id) }
         func setNotifyBeforeIfNull(id: String, value: Int) async throws { try await base.setNotifyBeforeIfNull(id: id, value: value) }

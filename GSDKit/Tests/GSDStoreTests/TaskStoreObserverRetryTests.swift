@@ -25,6 +25,8 @@ struct TaskStoreObserverRetryTests {
             }
         }
         func upsert(_ task: Task) async throws {}
+        func upsert(_ task: Task, queueing makeItem: @Sendable (Task) -> SyncQueueItem) async throws -> Task { task }
+        func upsertIfUnchanged(_ task: Task, since updatedAt: Date?) async throws -> Bool { true }
         func fetchAll() async throws -> [Task] { [] }
         func fetch(id: String) async throws -> Task? { nil }
         func setNotifyBeforeIfNull(id: String, value: Int) async throws {}

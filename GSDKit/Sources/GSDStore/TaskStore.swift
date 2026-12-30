@@ -83,8 +83,9 @@ public enum TaskStoreError: Error, LocalizedError, Equatable {
 
 /// The single mutation path and observable task snapshot for the UI. Bridges
 /// `TaskRepository.observeAll()` into `tasks`, and stamps `updatedAt` (via an
-/// injected clock) on every PRIMARY mutation — satisfying the §3.3 invariant at
-/// the use-case layer (the repository only stamps its own cascade side-effects).
+/// injected clock) on every PRIMARY mutation, satisfying the §3.3 invariant at
+/// the use-case layer. The repository stamps its own cascade side-effects, and moves
+/// an edit's stamp past the row it replaces when the clock is behind (`EditStamp`).
 @MainActor
 @Observable
 public final class TaskStore {
@@ -630,20 +631,6 @@ public final class TaskStore {
         else { await reminders.schedule(task) }
     }
 
-    /// Enqueue a sync op for a local mutation (§7.5). Only an archive's `.delete` carries a payload. Best-effort —
-    /// a queue failure must not fail the user's mutation (the next sync's seed/reconcile
-    /// self-heals). Returns the queue-item id so a failed companion write can remove the orphan.
-    @discardableResult
-    private func enqueue(_ taskId: String, _ op: SyncQueueItem.Operation, payload: Task?, at stamp: Date? = nil,
-                         clearingWrites: Bool = false) async -> String? {
-        let item = Self.makeQueueItem(taskId, op, payload: payload, at: stamp ?? clock())
-        do {
-            if clearingWrites { try await syncQueue.enqueueClearingWrites(item) } else { try await syncQueue.enqueue(item) }
-        } catch { return nil }
-        onMutation?()
-        return item.id
-    }
-
     /// The one place a queue item is built: a fresh id and the clock reading in milliseconds. Nonisolated
     /// because Undo builds its item inside the trash repository's write, off the main actor.
     nonisolated private static func makeQueueItem(_ taskId: String, _ op: SyncQueueItem.Operation,
@@ -652,18 +639,15 @@ public final class TaskStore {
                       timestamp: Int(stamp.timeIntervalSince1970 * 1000), payload: payload)
     }
 
-    /// Race-proof write (design 2026-06-10 Fix E): persist the queue item BEFORE the task row.
-    /// Both serialize through the same GRDB writer, so any task visible to a reconcile
-    /// `fetchAll` already has queue protection. If the upsert then fails, the orphaned item is
-    /// removed — an unpersisted task must not push a ghost create.
+    /// Saves an edit and queues it in one write (design 2026-06-10 Fix E). Any task a reconcile can see
+    /// already has its queue row, a push never reads the edit beside the row it replaced, and a failed
+    /// write leaves neither half behind.
     private func upsertEnqueued(_ task: Task, op: SyncQueueItem.Operation) async throws {
-        let queueItemId = await enqueue(task.id, op, payload: task)
-        do {
-            try await repository.upsert(task)
-        } catch {
-            if let queueItemId { try? await syncQueue.remove(id: queueItemId) }
-            throw error
-        }
+        let queuedAt = clock()
+        try await repository.upsert(task, queueing: { edited in
+            Self.makeQueueItem(edited.id, op, payload: edited, at: queuedAt)
+        })
+        onMutation?()
     }
 
     // MARK: Reads
@@ -770,10 +754,13 @@ public final class TaskStore {
         try await archiveRepository.archive(task, at: archivedAt)
         // The delete carries the task as archived, so push can skip it if the server copy moved on (B-47).
         // The delete and the removal of the task's queued writes are one write: a failure restores the task.
-        guard await enqueue(task.id, .delete, payload: task, at: archivedAt, clearingWrites: true) != nil else {
+        do {
+            try await syncQueue.enqueueClearingWrites(Self.makeQueueItem(task.id, .delete, payload: task, at: archivedAt))
+        } catch {
             try? await archiveRepository.restore(id: task.id)
             throw TaskStoreError.archiveNotRecorded
         }
+        onMutation?()
         await reminders.cancel(taskID: task.id)   // an archived task must not fire a reminder
     }
 
@@ -1048,8 +1035,10 @@ public final class TaskStore {
             let now = clock()
             // D3: the import restores the backup's settings, so its default is the one in effect after.
             let defaultReminder = result.notificationSettings?.defaultReminder ?? notificationSettings.defaultReminder
+            // Push drops a task stamped before the server's copy, so each one is stamped after the row it replaces.
+            let replaced = Dictionary(uniqueKeysWithValues: try await repository.fetchAll().map { ($0.id, $0.updatedAt) })
             let stamped = result.tasks.map { task -> Task in
-                var t = task; t.updatedAt = now
+                var t = task; t.updatedAt = EditStamp.next(after: replaced[task.id], clock: now)
                 t.notifyBefore = t.notifyBefore ?? defaultReminder   // D-10: a backup with no offset
                 return t
             }

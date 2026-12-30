@@ -7,6 +7,8 @@ import GSDModel
 private struct UnreadableTaskRepository: TaskRepository {
     struct ReadFailed: Error {}
     func upsert(_ task: Task) async throws {}
+    func upsert(_ task: Task, queueing makeItem: @Sendable (Task) -> SyncQueueItem) async throws -> Task { task }
+    func upsertIfUnchanged(_ task: Task, since updatedAt: Date?) async throws -> Bool { true }
     func fetchAll() async throws -> [Task] { throw ReadFailed() }
     func fetch(id: String) async throws -> Task? { throw ReadFailed() }
     func setNotifyBeforeIfNull(id: String, value: Int) async throws {}

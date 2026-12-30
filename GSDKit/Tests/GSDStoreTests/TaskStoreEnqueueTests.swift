@@ -3,22 +3,18 @@ import Foundation
 import GSDModel
 @testable import GSDStore
 
+/// What a mutation queued, read from the table: an edit queues itself in the task repository's own write.
+extension GRDBSyncQueueRepository {
+    func ops() async throws -> [(taskId: String, op: SyncQueueItem.Operation)] { try await all().map { ($0.taskId, $0.operation) } }
+    func clear() async throws { for item in try await all() { try await remove(id: item.id) } }
+}
+
 @MainActor
 struct TaskStoreEnqueueTests {
-    final class RecordingQueue: SyncQueueRepository, @unchecked Sendable {
-        var ops: [(taskId: String, op: SyncQueueItem.Operation)] = []
-        func enqueue(_ item: SyncQueueItem) async throws { ops.append((item.taskId, item.operation)) }
-        func enqueueClearingWrites(_ item: SyncQueueItem) async throws { try await enqueue(item) }
-        func enqueueIfLive(_ item: SyncQueueItem) async throws -> Bool { try await enqueue(item); return true }
-        func pending() async throws -> [SyncQueueItem] { [] }
-        func update(_ item: SyncQueueItem) async throws {}
-        func remove(id: String) async throws {}
-        func allTaskIds() async throws -> Set<String> { [] }
-        func all() async throws -> [SyncQueueItem] { [] }
-    }
-    private func makeStore(_ queue: RecordingQueue, db: AppDatabase? = nil) throws -> TaskStore {
-        let db = try db ?? AppDatabase.inMemory()
-        return TaskStore(repository: GRDBTaskRepository(db),
+    private func makeStore() throws -> (TaskStore, GRDBSyncQueueRepository) {
+        let db = try AppDatabase.inMemory()
+        let queue = GRDBSyncQueueRepository(db)
+        let store = TaskStore(repository: GRDBTaskRepository(db),
                          smartViewRepository: GRDBSmartViewRepository(db),
                          archiveRepository: GRDBArchiveRepository(db),
                          trashRepository: GRDBTrashRepository(db),
@@ -26,6 +22,7 @@ struct TaskStoreEnqueueTests {
                          clock: { Date(timeIntervalSince1970: 1000) },
                          calendar: { var c = Calendar(identifier: .gregorian); c.timeZone = TimeZone(identifier: "UTC")!; return c }(),
                          syncQueue: queue)
+        return (store, queue)
     }
     private func sample(_ id: String, recurrence: RecurrenceType = .none, due: Date? = nil) -> Task {
         Task(id: id, title: "t", urgent: false, important: false, createdAt: Date(timeIntervalSince1970: 0),
@@ -33,20 +30,20 @@ struct TaskStoreEnqueueTests {
     }
 
     @Test func addEnqueuesCreate() async throws {   // capture-bar quick-add — a creation path the plan's step-3 list omitted
-        let q = RecordingQueue(); let store = try makeStore(q)
+        let (store, q) = try makeStore()
         try await store.add(ParsedCapture(title: "Quick", urgent: true, important: false, tags: [], descriptionAdditions: []))
-        #expect(q.ops.filter { $0.op == .create }.count == 1)   // enqueued for push (else deletion-reconcile wipes it)
+        #expect(try await q.ops().filter { $0.op == .create }.count == 1)   // enqueued for push (else deletion-reconcile wipes it)
     }
 
     @Test func ingestSyncedPersistsWithoutEnqueueing() async throws {   // share-extension direct push: the server already has it
-        let q = RecordingQueue(); let store = try makeStore(q)
+        let (store, q) = try makeStore()
         final class Counter: @unchecked Sendable { var n = 0 }
         let counter = Counter()
         store.onMutation = { counter.n += 1 }
         let when = Date(timeIntervalSince1970: 1_700_000_000)
         var t = sample("pushed-1"); t.createdAt = when; t.updatedAt = when; t.tags = ["Read", "read"]
         try await store.ingestSynced(t)
-        #expect(q.ops.isEmpty)                                   // no push for a record the server holds
+        #expect(try await q.ops().isEmpty)                                   // no push for a record the server holds
         #expect(counter.n == 0)                                  // nothing to debounce either
         let fetched = try await store.fetchTask(id: "pushed-1")
         let stored = try #require(fetched)
@@ -55,7 +52,7 @@ struct TaskStoreEnqueueTests {
     }
 
     @Test func ingestSyncedRejectsAnInvalidTask() async throws {
-        let q = RecordingQueue(); let store = try makeStore(q)
+        let (store, _) = try makeStore()
         var t = sample("bad"); t.title = ""
         await #expect(throws: (any Error).self) { try await store.ingestSynced(t) }
         let fetched = try await store.fetchTask(id: "bad")
@@ -63,7 +60,7 @@ struct TaskStoreEnqueueTests {
     }
 
     @Test func mutationFiresOnMutationHook() async throws {
-        let q = RecordingQueue(); let store = try makeStore(q)
+        let (store, _) = try makeStore()
         final class Counter: @unchecked Sendable { var n = 0 }
         let counter = Counter()
         store.onMutation = { counter.n += 1 }
@@ -72,7 +69,7 @@ struct TaskStoreEnqueueTests {
     }
 
     @Test func observerFiresOnTasksChangedHook() async throws {
-        let q = RecordingQueue(); let store = try makeStore(q)
+        let (store, _) = try makeStore()
         final class Counter: @unchecked Sendable { var n = 0 }
         let counter = Counter()
         store.onTasksChanged = { counter.n += 1 }
@@ -87,18 +84,15 @@ struct TaskStoreEnqueueTests {
         #expect(counter.n >= 1)
     }
 
-    /// Replace queues its rows in the task repository's write, so they are read from the database. The
-    /// creates went to the injected queue, so the database holds only the import's rows.
     @Test func replaceEnqueuesDeletesForClearedTasks() async throws {
-        let db = try AppDatabase.inMemory()
-        let store = try makeStore(RecordingQueue(), db: db)
+        let (store, q) = try makeStore()
         try await store.create(sample("A"))
-        try await store.create(sample("B"))
+        try await store.create(sample("B")); try await q.clear()
         // import-replace with only B and a new C → A is cleared
         let payload = try TaskExport.encode(TaskExport(tasks: [sample("B"), sample("C")],
                                                        exportedAt: Date(timeIntervalSince1970: 2)))
         _ = try await store.importTasks(payload, mode: .replace)
-        let rows = try await GRDBSyncQueueRepository(db).all()
+        let rows = try await q.all()
         #expect(rows.contains { $0.operation == .delete && $0.taskId == "A" })
         #expect(rows.contains { $0.operation == .update && $0.taskId == "B" })
         #expect(rows.contains { $0.operation == .update && $0.taskId == "C" })
@@ -106,44 +100,42 @@ struct TaskStoreEnqueueTests {
     }
 
     @Test func createEnqueuesCreate() async throws {
-        let q = RecordingQueue(); let store = try makeStore(q)
+        let (store, q) = try makeStore()
         try await store.create(sample("a"))
-        #expect(q.ops.contains { $0.taskId == "a" && $0.op == .create })
+        #expect(try await q.ops().contains { $0.taskId == "a" && $0.op == .create })
     }
 
     @Test func saveEnqueuesUpdate() async throws {
-        let q = RecordingQueue(); let store = try makeStore(q)
+        let (store, q) = try makeStore()
         try await store.save(sample("a"))
-        #expect(q.ops.contains { $0.taskId == "a" && $0.op == .update })
+        #expect(try await q.ops().contains { $0.taskId == "a" && $0.op == .update })
     }
 
-    /// Trash queues its delete in the trash repository's write, so the row is read from the database.
     @Test func deleteEnqueuesDelete() async throws {
-        let db = try AppDatabase.inMemory()
-        let store = try makeStore(RecordingQueue(), db: db)
+        let (store, q) = try makeStore()
         try await store.delete(sample("a"))
-        let rows = try await GRDBSyncQueueRepository(db).all()
+        let rows = try await q.all()
         #expect(rows.contains { $0.taskId == "a" && $0.operation == .delete })
     }
 
     @Test func toggleCompleteEnqueuesSpawnAsCreate() async throws {
-        let q = RecordingQueue(); let store = try makeStore(q)
+        let (store, q) = try makeStore()
         let recurring = sample("r", recurrence: .daily, due: Date(timeIntervalSince1970: 500))
-        try await store.create(recurring); q.ops.removeAll()
+        try await store.create(recurring); try await q.clear()
         try await store.toggleComplete(recurring)
-        #expect(q.ops.contains { $0.taskId == "r" && $0.op == .update })          // the completed task
-        #expect(q.ops.contains { $0.op == .create && $0.taskId != "r" })          // the spawned next instance
+        #expect(try await q.ops().contains { $0.taskId == "r" && $0.op == .update })          // the completed task
+        #expect(try await q.ops().contains { $0.op == .create && $0.taskId != "r" })          // the spawned next instance
     }
 
     @Test func archiveEnqueuesDeleteAndRestoreEnqueuesUpdate() async throws {
-        let q = RecordingQueue(); let store = try makeStore(q)
-        try await store.create(sample("a")); q.ops.removeAll()
+        let (store, q) = try makeStore()
+        try await store.create(sample("a")); try await q.clear()
         try await store.archive(sample("a"))
         // Archiving deletes the server copy, as on web and Android (parity B-43). The archive row
         // itself stays on this device.
-        #expect(q.ops.count == 1 && q.ops.contains { $0.taskId == "a" && $0.op == .delete })
-        q.ops.removeAll()
+        #expect(try await q.ops().map { "\($0.taskId) \($0.op.rawValue)" } == ["a delete"])
+        try await q.clear()
         try await store.restore(sample("a"))
-        #expect(q.ops.count == 1 && q.ops.contains { $0.taskId == "a" && $0.op == .update })   // restore re-activates → push it
+        #expect(try await q.ops().map { "\($0.taskId) \($0.op.rawValue)" } == ["a update"])   // restore re-activates → push it
     }
 }
