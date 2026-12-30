@@ -61,7 +61,7 @@ export const step = (action, from, to) => {
     case "TimePasses": return "time passes";
     case "RowWriteLands": {
       const d = by("saving");
-      return changed(from, to, "row", d) ? `${d} finishes saving over its row` : `${d} finishes a save that changes nothing`;
+      return changed(from, to, "row", d) ? `${d} finishes saving over its row` : `${d} finds its row changed, so it saves nothing and judges the copy again`;
     }
     case "SyncStarts": return `${by("phase", "queue")} starts a sync and lists what changed`;
     case "PullApplies": {
