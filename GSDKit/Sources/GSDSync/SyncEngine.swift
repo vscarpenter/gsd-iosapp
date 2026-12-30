@@ -183,49 +183,63 @@ public actor SyncEngine {
         var maxApplied: Date?
         for record in records {
             guard let remoteUpdated = WireDate.parse(record.clientUpdatedAt) else { continue }
-            let local = try await tasks.fetch(id: record.taskId)
-            if try await hasQueuedWriteHoldingOff(record, remoteUpdated: remoteUpdated) {
-                try await fillUnread(local, from: record, storedVersion: storedVersion, owner: owner)
-                continue
+            var landing = PulledLanding.rowChanged
+            while landing == .rowChanged {
+                landing = try await land(record, remoteUpdated: remoteUpdated, storedVersion: storedVersion, owner: owner)
             }
-            // Cursor advances on SERVER stamps (Fix B); LWW below stays on client stamps.
+            if landing == .heldOff { continue }
+            // Cursor advances on SERVER stamps (Fix B); LWW in `land` stays on client stamps.
             // Records with an unparseable `updated` apply but don't advance the cursor.
             if let serverUpdated = WireDate.parse(record.updated) {
                 maxApplied = max(maxApplied ?? .distantPast, serverUpdated)
             }
-            if local == nil {
-                switch try await applyOverTombstone(record, remoteUpdated: remoteUpdated, owner: owner) {
-                case .noTombstone: break
-                case .suppressed: continue
-                case .resurrected: applied += 1; continue
-                }
-            }
-            // Upsert when there's no local copy, or the remote is strictly newer (LWW). A same-version
-            // remote is the version this device already holds; it is merged only while backfilling.
-            let ingested = LWW.capped(remoteUpdated, now: now())
-            let decision = LWW.resolve(localUpdatedAt: local?.updatedAt, remoteClientUpdatedAt: ingested)
-            if decision == .keepLocal { try await fillUnread(local, from: record, storedVersion: storedVersion, owner: owner) }
-            let accepted = local == nil || decision == .takeRemote || (storedVersion != nil && decision == .noOp)
-            guard accepted else { continue }
-            if local != nil && decision == .takeRemote { conflicts += 1 }   // a real conflict resolved in remote's favor
-            var incoming = TaskWireMapper.toDomain(record, mergingInto: local)
-            incoming.updatedAt = ingested
-            try fence(owner)
-            try await tasks.upsert(incoming)
-            applied += 1
+            if landing == .applied || landing == .wonConflict { applied += 1 }
+            if landing == .wonConflict { conflicts += 1 }
         }
         return (applied, conflicts, maxApplied)
+    }
+
+    private enum PulledLanding { case heldOff, kept, applied, wonConflict, rowChanged }
+
+    /// Judges one pulled record against the row and saves it if it wins. `.rowChanged` means an edit
+    /// landed after the row was read. Nothing was saved, and the caller judges the record again.
+    private func land(_ record: PocketBaseTaskRecord, remoteUpdated: Date, storedVersion: Int?, owner: String?) async throws -> PulledLanding {
+        let local = try await tasks.fetch(id: record.taskId)
+        if try await hasQueuedWriteHoldingOff(record, remoteUpdated: remoteUpdated) {
+            return try await fillUnread(local, from: record, storedVersion: storedVersion, owner: owner) ? .heldOff : .rowChanged
+        }
+        if local == nil {
+            switch try await applyOverTombstone(record, remoteUpdated: remoteUpdated, owner: owner) {
+            case .noTombstone: break
+            case .suppressed: return .kept
+            case .resurrected: return .applied
+            }
+        }
+        // Upsert when there's no local copy, or the remote is strictly newer (LWW). A same-version
+        // remote is the version this device already holds; it is merged only while backfilling.
+        let ingested = LWW.capped(remoteUpdated, now: now())
+        let decision = LWW.resolve(localUpdatedAt: local?.updatedAt, remoteClientUpdatedAt: ingested)
+        if decision == .keepLocal {
+            return try await fillUnread(local, from: record, storedVersion: storedVersion, owner: owner) ? .kept : .rowChanged
+        }
+        guard decision == .takeRemote || storedVersion != nil else { return .kept }
+        var incoming = TaskWireMapper.toDomain(record, mergingInto: local)
+        incoming.updatedAt = ingested
+        try fence(owner)
+        guard try await tasks.upsertIfUnchanged(incoming, since: local?.updatedAt) else { return .rowChanged }
+        return local != nil && decision == .takeRemote ? .wonConflict : .applied   // a real conflict resolved in remote's favor
     }
 
     /// Backfill only. A local row that wins this pull, because it's newer or because a queued write
     /// holds off a far-future remote, is what the next push sends. So it first takes the synced fields
     /// its build never read (`SyncBackfill`, C4-4), keeping its stamp. Nothing is queued or counted.
-    private func fillUnread(_ local: Task?, from record: PocketBaseTaskRecord, storedVersion: Int?, owner: String?) async throws {
-        guard let storedVersion, let local else { return }
+    /// Returns false, with nothing saved, when the row changed after `local` was read.
+    private func fillUnread(_ local: Task?, from record: PocketBaseTaskRecord, storedVersion: Int?, owner: String?) async throws -> Bool {
+        guard let storedVersion, let local else { return true }
         let remote = TaskWireMapper.toDomain(record, mergingInto: nil)
-        guard let filled = SyncBackfill.fillingUnreadFields(of: local, from: remote, storedVersion: storedVersion) else { return }
+        guard let filled = SyncBackfill.fillingUnreadFields(of: local, from: remote, storedVersion: storedVersion) else { return true }
         try fence(owner)
-        try await tasks.upsert(filled)
+        return try await tasks.upsertIfUnchanged(filled, since: local.updatedAt)
     }
 
     /// A far-future stamp must not overwrite a row whose edit is still queued (S-AND-02). The web's
@@ -434,8 +448,8 @@ public actor SyncEngine {
     /// Android `reconcileDeletions`): a pending row PROTECTS it, because a push will still try;
     /// only failed rows ABANDON it to Trash, because its content never reached the server; no
     /// rows APPLY the remote delete locally. `fetchAll()` is the active table only. The queue is
-    /// read AFTER `fetchAll`: TaskStore enqueues before it upserts, so any task in the snapshot
-    /// already has its protection visible to this later read (Fix E). The index fails closed
+    /// read AFTER `fetchAll`: TaskStore saves a task and its queue row in one write, so any task in the
+    /// snapshot already has its protection visible to this later read (Fix E). The index fails closed
     /// (parity S10): an incomplete or unidentifiable listing throws before anything is deleted,
     /// instead of reading a record it couldn't decode as deleted on the server.
     func reconcileDeletions(token: String, owner: String) async throws -> Int {
@@ -719,28 +733,16 @@ public actor SyncEngine {
                   record.owner == owner
             else { return }       // fail closed when the event has an owner we cannot validate
         }
-        let pending = (try? await queue.all()) ?? []
         switch event.action {
         case .create, .update:
             if !record.deviceId.isEmpty && record.deviceId == deviceId { return }   // echo-filter own writes
-            // Don't resurrect a task the user just deleted locally (its .delete is queued, not yet pushed).
-            if pending.contains(where: { $0.taskId == record.taskId && $0.operation == .delete }) { return }
             guard let remoteUpdated = WireDate.parse(record.clientUpdatedAt) else { return }
-            if LWW.isPastCeiling(remoteUpdated, now: now()), pending.contains(where: { isQueuedWrite($0, for: record) }) { return }
-            let local = try? await tasks.fetch(id: record.taskId)
-            if local == nil {
-                // A failed archive or trash read skips the event (fail closed); the next pull retries.
-                guard let landing = try? await applyOverTombstone(record, remoteUpdated: remoteUpdated, owner: sessionAtStart) else { return }
-                if landing != .noTombstone { return }
-            }
-            let ingested = LWW.capped(remoteUpdated, now: now())
-            let decision = LWW.resolve(localUpdatedAt: local?.updatedAt, remoteClientUpdatedAt: ingested)
-            guard local == nil || decision == .takeRemote else { return }
-            var incoming = TaskWireMapper.toDomain(record, mergingInto: local)
-            incoming.updatedAt = ingested
-            guard (try? fence(sessionAtStart)) != nil else { return }
-            try? await tasks.upsert(incoming)
+            // An edit can land, or another copy can be pulled, between the row's read and the save. Then
+            // nothing is saved, and the event is judged again. Any other failure skips the event, and the
+            // next pull retries.
+            while (try? await landEvent(record, remoteUpdated: remoteUpdated, owner: sessionAtStart)) == .rowChanged {}
         case .delete:
+            let pending = (try? await queue.all()) ?? []
             if pending.contains(where: { $0.taskId == record.taskId }) { return }   // queue-aware
             // No live row: the task is archived or trashed here (an archive's own delete echoes
             // back), or already gone. Deleting anyway would still scrub its id from other tasks'
@@ -749,6 +751,25 @@ public actor SyncEngine {
             guard (try? fence(sessionAtStart)) != nil else { return }
             try? await tasks.delete(id: record.taskId)
         }
+    }
+
+    private enum EventLanding { case done, rowChanged }
+
+    /// Judges one create or update event against the queue and the row, and saves it if it wins.
+    private func landEvent(_ record: PocketBaseTaskRecord, remoteUpdated: Date, owner: String?) async throws -> EventLanding {
+        let pending = (try? await queue.all()) ?? []
+        // Don't resurrect a task the user just deleted locally (its .delete is queued, not yet pushed).
+        if pending.contains(where: { $0.taskId == record.taskId && $0.operation == .delete }) { return .done }
+        if LWW.isPastCeiling(remoteUpdated, now: now()), pending.contains(where: { isQueuedWrite($0, for: record) }) { return .done }
+        // A failed read of the row, the archive, or the trash throws and skips the event (fail closed).
+        let local = try await tasks.fetch(id: record.taskId)
+        if local == nil, try await applyOverTombstone(record, remoteUpdated: remoteUpdated, owner: owner) != .noTombstone { return .done }
+        let ingested = LWW.capped(remoteUpdated, now: now())
+        guard LWW.resolve(localUpdatedAt: local?.updatedAt, remoteClientUpdatedAt: ingested) == .takeRemote else { return .done }
+        var incoming = TaskWireMapper.toDomain(record, mergingInto: local)
+        incoming.updatedAt = ingested
+        try fence(owner)
+        return try await tasks.upsertIfUnchanged(incoming, since: local?.updatedAt) ? .done : .rowChanged
     }
 
     // MARK: Tombstones (parity S9)
@@ -922,8 +943,8 @@ public actor SyncEngine {
         try fence(owner)
         if buried != nil {
             try await tombstones.resurrect(incoming)
-        } else {
-            try await tasks.upsert(incoming)
+        } else if try await !tasks.upsertIfUnchanged(incoming, since: local?.updatedAt) {
+            return try await bringBack(record, remoteUpdated: remoteUpdated, owner: owner)   // an edit landed since the read
         }
         return true
     }

@@ -58,6 +58,12 @@ struct SyncEngineSessionFenceTests {
         let base: GRDBTaskRepository; let session: Session
         init(_ base: GRDBTaskRepository, _ session: Session) { self.base = base; self.session = session }
         func upsert(_ task: Task) async throws { try await base.upsert(task); session.token = nil }
+        func upsert(_ task: Task, queueing makeItem: @Sendable (Task) -> SyncQueueItem) async throws -> Task { try await base.upsert(task, queueing: makeItem) }
+        func upsertIfUnchanged(_ task: Task, since updatedAt: Date?) async throws -> Bool {
+            let saved = try await base.upsertIfUnchanged(task, since: updatedAt)
+            session.token = nil
+            return saved
+        }
         func fetch(id: String) async throws -> Task? { try await base.fetch(id: id) }
         func setNotifyBeforeIfNull(id: String, value: Int) async throws { try await base.setNotifyBeforeIfNull(id: id, value: value) }
         func fetchAll() async throws -> [Task] { try await base.fetchAll() }

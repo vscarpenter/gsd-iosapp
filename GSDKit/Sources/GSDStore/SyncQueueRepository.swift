@@ -86,7 +86,8 @@ public final class GRDBSyncQueueRepository: SyncQueueRepository {
     }
 }
 
-/// The default queue for `TaskStore` when no real sync is wired (mirrors `NoopReminderScheduler`).
+/// The default queue for `TaskStore` when no real sync is wired (mirrors `NoopReminderScheduler`). Only an
+/// archive's delete goes through it. An edit queues itself in the task repository's own write.
 public struct NoopSyncQueueRepository: SyncQueueRepository {
     public init() {}
     public func enqueue(_ item: SyncQueueItem) async throws {}

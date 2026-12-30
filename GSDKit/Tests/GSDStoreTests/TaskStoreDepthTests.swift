@@ -103,8 +103,9 @@ struct TaskStoreDepthTests {
 
     @Test func snoozeSetsSnoozedUntilFromPreset() async throws {
         let (store, repo) = try makeStore()
+        let earlier = fixed.addingTimeInterval(-60)
         let task = Task(id: "orig", title: "Ping", urgent: true, important: false,
-                        createdAt: fixed, updatedAt: fixed)
+                        createdAt: earlier, updatedAt: earlier)
         try await repo.upsert(task)
         try await store.snooze(task, by: .oneHour)
         let updated = try #require(try await repo.fetch(id: "orig"))
@@ -160,8 +161,9 @@ struct TaskStoreDepthTests {
 
     @Test func addSubtaskAppendsIncompleteItem() async throws {
         let (store, repo) = try makeStore()
+        let earlier = fixed.addingTimeInterval(-60)
         let task = Task(id: "orig", title: "Trip", urgent: false, important: true,
-                        createdAt: fixed, updatedAt: fixed)
+                        createdAt: earlier, updatedAt: earlier)
         try await repo.upsert(task)
         try await store.addSubtask(to: task, title: "Pack bags")
         let updated = try #require(try await repo.fetch(id: "orig"))

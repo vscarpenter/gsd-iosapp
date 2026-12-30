@@ -3,9 +3,9 @@ import Foundation
 import GSDModel
 @testable import GSDStore
 
-/// Pins the Fix-E ordering invariant: the sync-queue item is persisted BEFORE the task row
-/// (so deletion-reconcile can never see an unprotected new task), and an upsert failure
-/// removes the orphaned queue item (an unpersisted task must not push a ghost create).
+/// Pins the Fix-E invariant: an edit's task row and queue row are one write, so deletion-reconcile can
+/// never see an unprotected new task, and a push can never send an edit beside the row it replaced.
+/// `TaskRepositoryEditTests` covers what happens when that write fails.
 @MainActor
 struct TaskStoreWriteOrderTests {
     final class EventLog: @unchecked Sendable { var events: [String] = [] }
@@ -19,6 +19,12 @@ struct TaskStoreWriteOrderTests {
             log.events.append("upsert")
             if failUpsert { throw Boom() }
         }
+        func upsert(_ task: Task, queueing makeItem: @Sendable (Task) -> SyncQueueItem) async throws -> Task {
+            log.events.append("upsertQueueing")
+            if failUpsert { throw Boom() }
+            return task
+        }
+        func upsertIfUnchanged(_ task: Task, since updatedAt: Date?) async throws -> Bool { true }
         func fetchAll() async throws -> [Task] { [] }
         func fetch(id: String) async throws -> Task? { nil }
         func setNotifyBeforeIfNull(id: String, value: Int) async throws {}
@@ -120,11 +126,13 @@ struct TaskStoreWriteOrderTests {
              createdAt: Date(timeIntervalSince1970: 0), updatedAt: Date(timeIntervalSince1970: 0))
     }
 
-    @Test func createEnqueuesBeforeUpserting() async throws {
+    @Test func createQueuesAndSavesInOneCall() async throws {
         let log = EventLog()
-        let store = try makeStore(repo: LoggingRepository(log: log), queue: LoggingQueue(log: log))
+        let queue = LoggingQueue(log: log)
+        let store = try makeStore(repo: LoggingRepository(log: log), queue: queue)
         try await store.create(task("a"))
-        #expect(log.events == ["enqueue", "upsert"])
+        #expect(log.events == ["upsertQueueing"])
+        #expect(queue.items.isEmpty)
     }
 
     /// Trash queues its delete in the same write that moves the row, so there is no order
@@ -196,13 +204,12 @@ struct TaskStoreWriteOrderTests {
         #expect(log.events == ["archive"])
     }
 
-    @Test func failedUpsertRemovesTheOrphanedQueueItem() async throws {
+    @Test func aFailedWriteTellsNobodyToPush() async throws {
         let log = EventLog()
         let repo = LoggingRepository(log: log); repo.failUpsert = true
-        let queue = LoggingQueue(log: log)
-        let store = try makeStore(repo: repo, queue: queue)
+        let store = try makeStore(repo: repo, queue: LoggingQueue(log: log))
+        store.onMutation = { log.events.append("mutation") }
         await #expect(throws: LoggingRepository.Boom.self) { try await store.create(self.task("a")) }
-        #expect(queue.items.isEmpty)                                  // orphan cleaned up
-        #expect(log.events == ["enqueue", "upsert", "remove"])
+        #expect(log.events == ["upsertQueueing"])
     }
 }

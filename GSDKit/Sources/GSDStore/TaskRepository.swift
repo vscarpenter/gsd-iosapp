@@ -6,14 +6,28 @@ import GSDModel
 ///
 /// Responsibility split for `updatedAt`:
 /// - The caller (Phase 1 use-case/store layer) stamps `updatedAt` on the PRIMARY
-///   mutation (upsert) with its own injected clock — the repository never touches
-///   it there (increment spec §3.3, product spec §5.1).
+///   mutation (upsert) with its own injected clock (increment spec §3.3, product
+///   spec §5.1). `upsert(_:queueing:)` moves that stamp later only when the row it
+///   replaces is stamped later (`EditStamp`). The caller can't do that itself,
+///   because a pulled copy can land between its read and its write.
 /// - The repository stamps `updatedAt` on CASCADE SIDE-EFFECTS it originates —
 ///   specifically, the dependency-scrub rows produced by `delete` (§6.8). The
 ///   caller can't know which rows were scrubbed, so the repository owns that stamp
 ///   via its own injected clock (`now`).
 public protocol TaskRepository: Sendable {
     func upsert(_ task: Task) async throws
+    /// A local edit: saves `task` and queues it for the server, as one write. A push then never reads
+    /// the queued edit beside the row it replaced, and a task is never live without its queue row. The
+    /// edit is stamped after the row it replaces (`EditStamp.next`), and `makeItem` gets it with that
+    /// stamp. It runs inside the write, so it only builds the item. Returns the task as saved. This writes
+    /// the queue row through the task repository's own database writer, so the two must share one database,
+    /// as `replaceAll(_:queueing:sparing:deletingLeftOut:)` needs too.
+    @discardableResult
+    func upsert(_ task: Task, queueing makeItem: @Sendable (Task) -> SyncQueueItem) async throws -> Task
+    /// A remote copy: saves `task` only if the row still carries `updatedAt`, the stamp the caller judged
+    /// it against, or if there is still no row when `updatedAt` is nil. Returns false and writes nothing
+    /// when the row changed since, so an edit that landed after the caller's read isn't overwritten.
+    func upsertIfUnchanged(_ task: Task, since updatedAt: Date?) async throws -> Bool
     func fetchAll() async throws -> [Task]
     func fetch(id: String) async throws -> Task?
     /// One write that sets only `notifyBefore`, and only where it is still null (D-10). The sync
@@ -58,6 +72,28 @@ public final class GRDBTaskRepository: TaskRepository {
     public func upsert(_ task: Task) async throws {
         let record = try TaskRecord(task)
         try await dbWriter.write { db in try record.save(db) }
+    }
+
+    @discardableResult
+    public func upsert(_ task: Task, queueing makeItem: @Sendable (Task) -> SyncQueueItem) async throws -> Task {
+        try await dbWriter.write { db in
+            var edited = task
+            let replaced = try TaskRecord.fetchOne(db, key: task.id)?.updatedAt
+            edited.updatedAt = EditStamp.next(after: replaced, clock: task.updatedAt)
+            try SyncQueueRecord(makeItem(edited)).save(db)
+            try TaskRecord(edited).save(db)
+            return edited
+        }
+    }
+
+    public func upsertIfUnchanged(_ task: Task, since updatedAt: Date?) async throws -> Bool {
+        let record = try TaskRecord(task)
+        return try await dbWriter.write { db in
+            let row = try TaskRecord.fetchOne(db, key: task.id)
+            guard row.map({ Self.ms($0.updatedAt) }) == updatedAt.map(Self.ms) else { return false }
+            try record.save(db)
+            return true
+        }
     }
 
     public func fetchAll() async throws -> [Task] {

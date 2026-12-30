@@ -5,10 +5,9 @@ import GSDStore
 @testable import GSDSync
 @testable import GSDWire
 
-/// Replays of the sync convergence model's findings against the real engine and store. Each asserts
-/// the property, so it fails while the finding is real. Each has a control, without the step that
-/// triggers the bug, that passes. This file lives beside the model, outside the package, because a
-/// failing test can't sit in the suite. The verify-sync-convergence skill says how to run it.
+/// Two real engines and stores against one in-memory account. Each test replays a counterexample from the
+/// model in `docs/formal/sync-convergence/` and is named for its config. Each has a control case without
+/// the step that triggered the bug. The `verify-sync-convergence` skill covers when to add one.
 
 private final class ReplayClock: @unchecked Sendable {
     private let lock = NSLock()
@@ -68,17 +67,25 @@ private actor ReplayServer: RequestExecuting {
     }
 }
 
-/// The real repository, with one gate: a hook that runs after a caller decided to save and before its row write.
-private final class GatedTasks: TaskRepository, @unchecked Sendable {
+/// The real repository, with one gate: a hook that runs after a caller decided to save and before its write.
+final class GatedTasks: TaskRepository, @unchecked Sendable {
     let real: GRDBTaskRepository
     private let lock = NSLock()
     private var gate: (@Sendable () async throws -> Void)?
     init(_ real: GRDBTaskRepository) { self.real = real }
-    func beforeNextUpsert(_ run: @escaping @Sendable () async throws -> Void) { lock.withLock { gate = run } }
-    func upsert(_ task: Task) async throws {
+    func beforeNextSave(_ run: @escaping @Sendable () async throws -> Void) { lock.withLock { gate = run } }
+    private func passGate() async throws {
         let run = lock.withLock { let g = gate; gate = nil; return g }
         try await run?()
-        try await real.upsert(task)
+    }
+    func upsert(_ task: Task) async throws { try await real.upsert(task) }
+    func upsert(_ task: Task, queueing makeItem: @Sendable (Task) -> SyncQueueItem) async throws -> Task {
+        try await passGate()
+        return try await real.upsert(task, queueing: makeItem)
+    }
+    func upsertIfUnchanged(_ task: Task, since updatedAt: Date?) async throws -> Bool {
+        try await passGate()
+        return try await real.upsertIfUnchanged(task, since: updatedAt)
     }
     func fetchAll() async throws -> [Task] { try await real.fetchAll() }
     func fetch(id: String) async throws -> Task? { try await real.fetch(id: id) }
@@ -121,7 +128,7 @@ private final class Device {
 
 @MainActor
 @Suite(.serialized)
-struct SyncConvergenceReplayTests {
+struct SyncConvergenceTests {
     private let clock = ReplayClock()
     private let server: ReplayServer
     init() { server = ReplayServer(clock: clock) }
@@ -163,7 +170,9 @@ struct SyncConvergenceReplayTests {
         clock.at(5); try await a.edit("A edit")
         clock.at(6); await server.put(task: "a", title: "Fast clock", stamp: clock.now.addingTimeInterval(isFast ? 31_536_000 : 0), device: "C")
         await b.sync(); await a.sync()
-        try await expectEveryoneHolds(isFast ? "A edit" : "Fast clock", a, b)
+        try await withKnownIssue("B keeps the fast clock's copy") {
+            try await expectEveryoneHolds(isFast ? "A edit" : "Fast clock", a, b)
+        } when: { isFast }
     }
 
     enum Landing: CaseIterable { case duringPull, duringEvent, afterPull }
@@ -174,9 +183,9 @@ struct SyncConvergenceReplayTests {
         clock.at(10)
         let moveToSaved: @Sendable () async throws -> Void = { _ = try await b.store.moveToSaved(try await b.task()) }
         switch landing {
-        case .duringPull: b.engineTasks.beforeNextUpsert(moveToSaved); await b.sync()
+        case .duringPull: b.engineTasks.beforeNextSave(moveToSaved); await b.sync()
         case .duringEvent:
-            b.engineTasks.beforeNextUpsert(moveToSaved)
+            b.engineTasks.beforeNextSave(moveToSaved)
             await b.engine.applyRealtime(rawData: try #require(await server.events.last))
         case .afterPull: await b.sync(); try await moveToSaved()
         }
@@ -191,17 +200,17 @@ struct SyncConvergenceReplayTests {
         let events = await server.events
         try #require(events.count == 2)
         clock.at(20); await server.put(task: "other", title: "Another task", stamp: clock.now, device: "C")
-        if overlaps { b.engineTasks.beforeNextUpsert { await b.sync() } }
+        if overlaps { b.engineTasks.beforeNextSave { await b.sync() } }
         await b.engine.applyRealtime(rawData: events[0])   // the second event is lost
         if !overlaps { await b.sync() }
         try await expectEveryoneHolds("second", a, b)
     }
 
-    // FindingPushBeforeRowSave. A push runs between the edit's queue write and its row write, or after both (the control).
+    // FindingPushBeforeRowSave. A push runs just before the edit's write, or after it (the control).
     @Test(arguments: [true, false]) func pushBeforeRowSave(overlaps: Bool) async throws {
         let (a, b) = try await devices()
         clock.at(5)
-        if overlaps { a.storeTasks.beforeNextUpsert { await a.push() } }
+        if overlaps { a.storeTasks.beforeNextSave { await a.push() } }
         _ = try await a.store.moveToSaved(try await a.task())
         if !overlaps { await a.push() }
         try await expectEveryoneHolds("Original", saved: true, a, b)

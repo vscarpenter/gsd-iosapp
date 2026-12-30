@@ -1,4 +1,5 @@
 import Foundation
+import GSDModel
 import GSDWire
 
 /// Last-write-wins resolution keyed on `client_updated_at` (milliseconds) — product spec §7.3.
@@ -16,10 +17,10 @@ enum LWW {
         return .noOp                                   // equal ms → don't overwrite
     }
 
-    /// Tolerated forward skew for a client-stamped `client_updated_at`. Matches the web's
-    /// `SYNC_CONFIG.MAX_CLIENT_CLOCK_SKEW_MS`. The stamp comes from the writing device's clock,
-    /// so a value past this can't be trusted and must not win every comparison from then on.
-    private static let maxClockSkewMs = 5 * 60 * 1000
+    /// Tolerated forward skew for a client-stamped `client_updated_at`. The stamp comes from the
+    /// writing device's clock, so a value past this can't be trusted and must not win every
+    /// comparison from then on.
+    private static let maxClockSkewMs = Int(EditStamp.maxClockSkew * 1000)
 
     /// Whether a remote stamp is too far ahead to trust. Exactly at the ceiling is still trusted.
     static func isPastCeiling(_ remote: Date, now: Date) -> Bool { ms(remote) > ceilingMs(now) }

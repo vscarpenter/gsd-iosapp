@@ -7,30 +7,20 @@ import GSDModel
 /// device-free core; the App's `UNUserNotificationCenterDelegate` only forwards to it.
 @MainActor
 struct ReminderActionHandlerTests {
-    final class RecordingQueue: SyncQueueRepository, @unchecked Sendable {
-        var ops: [(taskId: String, op: SyncQueueItem.Operation)] = []
-        func enqueue(_ item: SyncQueueItem) async throws { ops.append((item.taskId, item.operation)) }
-        func enqueueClearingWrites(_ item: SyncQueueItem) async throws { try await enqueue(item) }
-        func enqueueIfLive(_ item: SyncQueueItem) async throws -> Bool { try await enqueue(item); return true }
-        func pending() async throws -> [SyncQueueItem] { [] }
-        func update(_ item: SyncQueueItem) async throws {}
-        func remove(id: String) async throws {}
-        func allTaskIds() async throws -> Set<String> { [] }
-        func all() async throws -> [SyncQueueItem] { [] }
-    }
-
     private let now = Date(timeIntervalSince1970: 1_700_000_000)
 
-    private func makeStore(_ queue: RecordingQueue) throws -> TaskStore {
+    private func makeStore() throws -> (TaskStore, GRDBSyncQueueRepository) {
         let db = try AppDatabase.inMemory()
+        let queue = GRDBSyncQueueRepository(db)
         let now = self.now
-        return TaskStore(repository: GRDBTaskRepository(db),
+        let store = TaskStore(repository: GRDBTaskRepository(db),
                          smartViewRepository: GRDBSmartViewRepository(db),
                          archiveRepository: GRDBArchiveRepository(db),
                          trashRepository: GRDBTrashRepository(db),
                          defaults: UserDefaults(suiteName: "t.\(UUID().uuidString)")!,
                          clock: { now },
                          syncQueue: queue)
+        return (store, queue)
     }
 
     private func seed(_ store: TaskStore, id: String = "t1", completed: Bool = false, saved: Bool = false) async throws {
@@ -43,7 +33,7 @@ struct ReminderActionHandlerTests {
     }
 
     @Test func completeMarksTheTaskDoneAndEnqueuesAnUpdate() async throws {
-        let q = RecordingQueue(); let store = try makeStore(q)
+        let (store, q) = try makeStore()
         try await seed(store)
         var mutations = 0
         store.onMutation = { mutations += 1 }
@@ -53,12 +43,12 @@ struct ReminderActionHandlerTests {
 
         #expect(outcome == .completed)
         #expect(try await store.fetchTask(id: "t1")?.completed == true)
-        #expect(q.ops.map(\.op) == [.update])     // sync gets the change
+        #expect(try await q.ops().map(\.op) == [.update])     // sync gets the change
         #expect(mutations >= 1)                    // widgets and the debounced push hang off this
     }
 
     @Test func completeOnAnAlreadyCompletedTaskDoesNotUncompleteIt() async throws {
-        let q = RecordingQueue(); let store = try makeStore(q)
+        let (store, q) = try makeStore()
         try await seed(store, completed: true)
 
         let outcome = try await ReminderActionHandler(store: store)
@@ -66,11 +56,11 @@ struct ReminderActionHandlerTests {
 
         #expect(outcome == .ignored)
         #expect(try await store.fetchTask(id: "t1")?.completed == true)   // toggleComplete alone would flip it back
-        #expect(q.ops.isEmpty)
+        #expect(try await q.ops().isEmpty)
     }
 
     @Test func snoozeOneHourSetsSnoozedUntilAndEnqueuesAnUpdate() async throws {
-        let q = RecordingQueue(); let store = try makeStore(q)
+        let (store, q) = try makeStore()
         try await seed(store)
 
         let outcome = try await ReminderActionHandler(store: store)
@@ -78,19 +68,19 @@ struct ReminderActionHandlerTests {
 
         #expect(outcome == .snoozed)
         #expect(try await store.fetchTask(id: "t1")?.snoozedUntil == now.addingTimeInterval(3600))
-        #expect(q.ops.map(\.op) == [.update])
+        #expect(try await q.ops().map(\.op) == [.update])
     }
 
     @Test(arguments: [ReminderAction.completeID, ReminderAction.snoozeID])
     func aTaskThatNoLongerExistsIsIgnored(action: String) async throws {
-        let q = RecordingQueue(); let store = try makeStore(q)
+        let (store, q) = try makeStore()
         let outcome = try await ReminderActionHandler(store: store).handle(actionIdentifier: action, taskID: "gone")
         #expect(outcome == .ignored)
-        #expect(q.ops.isEmpty)
+        #expect(try await q.ops().isEmpty)
     }
 
     @Test func snoozeOnACompletedTaskIsIgnored() async throws {
-        let q = RecordingQueue(); let store = try makeStore(q)
+        let (store, _) = try makeStore()
         try await seed(store, completed: true)
         let outcome = try await ReminderActionHandler(store: store)
             .handle(actionIdentifier: ReminderAction.snoozeID, taskID: "t1")
@@ -99,37 +89,21 @@ struct ReminderActionHandlerTests {
     }
 
     @Test func aSavedItemIsNeverCompletedOrSnoozedFromANotification() async throws {
-        let q = RecordingQueue(); let store = try makeStore(q)
+        let (store, q) = try makeStore()
         try await seed(store, saved: true)
         let handler = ReminderActionHandler(store: store)
         #expect(try await handler.handle(actionIdentifier: ReminderAction.completeID, taskID: "t1") == .ignored)
         #expect(try await handler.handle(actionIdentifier: ReminderAction.snoozeID, taskID: "t1") == .ignored)
-        #expect(q.ops.isEmpty)
+        #expect(try await q.ops().isEmpty)
     }
 
     // A fired reminder usually reaches a suspended app, and a suspended database rejects every read
     // and write. The real suspension is a process-wide notification that would hit tests running
-    // alongside, so these record the window's order around the queue write instead.
+    // alongside, so these record the window's order around the edit's write instead.
     final class WindowLog: @unchecked Sendable {
         var events: [String] = []
         var backgrounded = true
         var foregroundOnWrite = false
-    }
-
-    final class LoggingQueue: SyncQueueRepository, @unchecked Sendable {
-        let log: WindowLog
-        init(log: WindowLog) { self.log = log }
-        func enqueue(_ item: SyncQueueItem) async throws {
-            log.events.append("write")
-            if log.foregroundOnWrite { log.backgrounded = false }
-        }
-        func enqueueClearingWrites(_ item: SyncQueueItem) async throws { try await enqueue(item) }
-        func enqueueIfLive(_ item: SyncQueueItem) async throws -> Bool { try await enqueue(item); return true }
-        func pending() async throws -> [SyncQueueItem] { [] }
-        func update(_ item: SyncQueueItem) async throws {}
-        func remove(id: String) async throws {}
-        func allTaskIds() async throws -> Set<String> { [] }
-        func all() async throws -> [SyncQueueItem] { [] }
     }
 
     private func windowedHandler(_ log: WindowLog) async throws -> ReminderActionHandler {
@@ -141,8 +115,12 @@ struct ReminderActionHandlerTests {
                               trashRepository: GRDBTrashRepository(db),
                               defaults: UserDefaults(suiteName: "t.\(UUID().uuidString)")!,
                               clock: { now },
-                              syncQueue: LoggingQueue(log: log))
+                              syncQueue: GRDBSyncQueueRepository(db))
         try await seed(store)
+        store.onMutation = {                       // fires as soon as the edit's write commits
+            log.events.append("write")
+            if log.foregroundOnWrite { log.backgrounded = false }
+        }
         return ReminderActionHandler(store: store,
                                      isBackgrounded: { log.backgrounded },
                                      resumeDatabase: { log.events.append("resume") },
@@ -180,7 +158,7 @@ struct ReminderActionHandlerTests {
     }
 
     @Test func otherActionsAreIgnored() async throws {
-        let q = RecordingQueue(); let store = try makeStore(q)
+        let (store, _) = try makeStore()
         try await seed(store)
         let outcome = try await ReminderActionHandler(store: store)
             .handle(actionIdentifier: "com.apple.UNNotificationDefaultActionIdentifier", taskID: "t1")

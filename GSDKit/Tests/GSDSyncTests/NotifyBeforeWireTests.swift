@@ -113,6 +113,8 @@ struct NotifyBeforeDrainRaceTests {
         private var raced = false
         init(_ base: GRDBTaskRepository) { self.base = base }
         func upsert(_ task: Task) async throws { try await base.upsert(task) }
+        func upsert(_ task: Task, queueing makeItem: @Sendable (Task) -> SyncQueueItem) async throws -> Task { try await base.upsert(task, queueing: makeItem) }
+        func upsertIfUnchanged(_ task: Task, since updatedAt: Date?) async throws -> Bool { try await base.upsertIfUnchanged(task, since: updatedAt) }
         func fetchAll() async throws -> [Task] { try await base.fetchAll() }
         func fetch(id: String) async throws -> Task? {
             let row = try await base.fetch(id: id)
