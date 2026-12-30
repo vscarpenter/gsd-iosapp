@@ -24,6 +24,7 @@ private actor ReplayServer: RequestExecuting {
     private let clock: ReplayClock
     private(set) var events: [String] = []
     private(set) var statuses: [Int] = []
+    private var writesUntilBusy: Int?
     init(clock: ReplayClock) { self.clock = clock }
 
     func put(task: String, title: String, stamp: Date, device: String) {
@@ -32,6 +33,8 @@ private actor ReplayServer: RequestExecuting {
             .merge(["title": title, "client_updated_at": WireDate.format(stamp), "device_id": device,
                     "updated": WireDate.formatPocketBase(clock.now)]) { _, new in new }
     }
+    /// Takes this many writes, then answers the next one with a 429, which ends that push.
+    func getBusy(afterWrites count: Int) { writesUntilBusy = count }
     func text(_ task: String, _ field: String) -> String { records["rec_\(task)"]?[field] as? String ?? "" }
 
     func execute(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
@@ -48,6 +51,10 @@ private actor ReplayServer: RequestExecuting {
             return reply(request, 200, String(decoding: try JSONSerialization.data(withJSONObject: page), as: UTF8.self))
         }
         guard method == "PATCH", path.hasPrefix("/api/gsd/tasks/") else { return reply(request, 500, "{}") }
+        if let left = writesUntilBusy {
+            writesUntilBusy = left == 0 ? nil : left - 1
+            if left == 0 { statuses.append(429); return reply(request, 429, "{}") }
+        }
         let id = String(path.dropFirst("/api/gsd/tasks/".count))
         let body = try #require(JSONSerialization.jsonObject(with: request.httpBody ?? Data()) as? [String: Any])
         let data = try #require(body["data"] as? [String: Any])
@@ -170,9 +177,35 @@ struct SyncConvergenceTests {
         clock.at(5); try await a.edit("A edit")
         clock.at(6); await server.put(task: "a", title: "Fast clock", stamp: clock.now.addingTimeInterval(isFast ? 31_536_000 : 0), device: "C")
         await b.sync(); await a.sync()
-        try await withKnownIssue("B keeps the fast clock's copy") {
-            try await expectEveryoneHolds(isFast ? "A edit" : "Fast clock", a, b)
-        } when: { isFast }
+        try await expectEveryoneHolds(isFast ? "A edit" : "Fast clock", a, b)
+    }
+
+    // A's unsent edit has already lost to B's newer one when the fast clock saves, or there is no fast clock
+    // (the control). A must not bring its older edit back.
+    @Test(arguments: [true, false]) func fastClockAfterAnEditLost(isFast: Bool) async throws {
+        let (a, b) = try await devices()
+        clock.at(5); try await a.edit("A edit")
+        clock.at(10); try await b.edit("B edit"); await b.push()
+        await a.engine.applyRealtime(rawData: try #require(await server.events.last))
+        #expect(try await a.task().title == "B edit")
+        clock.at(12)
+        if isFast { await server.put(task: "a", title: "Fast clock", stamp: clock.now.addingTimeInterval(31_536_000), device: "C") }
+        await b.sync(); await a.sync()
+        try await expectEveryoneHolds("B edit", a, b)
+    }
+
+    // Two edits waiting on A when the fast clock saves, and a push that ends between them (or doesn't, the control).
+    // The first edit goes up stamped after the fast clock's save, and must not then read as newer than the second.
+    @Test(arguments: [true, false]) func fastClockOverTwoEdits(endsBetween: Bool) async throws {
+        let (a, b) = try await devices()
+        clock.at(5); try await a.edit("A edit 1")
+        clock.at(6); try await a.edit("A edit 2")
+        clock.at(7); await server.put(task: "a", title: "Fast clock", stamp: clock.now.addingTimeInterval(31_536_000), device: "C")
+        await b.sync()
+        if endsBetween { await server.getBusy(afterWrites: 1) }
+        await a.sync()
+        #expect(await server.statuses == (endsBetween ? [204, 429] : [204, 204]))
+        try await expectEveryoneHolds("A edit 2", a, b)
     }
 
     enum Landing: CaseIterable { case duringPull, duringEvent, afterPull }

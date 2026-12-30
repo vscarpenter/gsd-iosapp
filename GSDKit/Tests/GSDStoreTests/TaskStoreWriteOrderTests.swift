@@ -103,6 +103,7 @@ struct TaskStoreWriteOrderTests {
         }
         func enqueueClearingWrites(_ item: SyncQueueItem) async throws { try await enqueue(item) }
         func enqueueIfLive(_ item: SyncQueueItem) async throws -> Bool { try await enqueue(item); return true }
+        func raiseEdits(of taskId: String, past stamp: Date) async throws {}
         func pending() async throws -> [SyncQueueItem] { items }
         func update(_ item: SyncQueueItem) async throws {}
         func remove(id: String) async throws { log.events.append("remove"); items.removeAll { $0.id == id } }

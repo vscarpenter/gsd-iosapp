@@ -37,29 +37,46 @@ struct LWWTests {
 
     // MARK: Far-future stamps (B-44, web MAX_CLIENT_CLOCK_SKEW_MS)
 
-    private let now = Date(timeIntervalSince1970: 2_000_000_000)
-    private let ceiling = Date(timeIntervalSince1970: 2_000_000_300)     // now + 5 minutes
-    private let pastCeiling = Date(timeIntervalSince1970: 2_000_000_300.001)
+    private let savedAt = Date(timeIntervalSince1970: 2_000_000_000)     // the server's `updated`
+    private let limit = Date(timeIntervalSince1970: 2_000_000_300)       // savedAt + 5 minutes
+    private let pastLimit = Date(timeIntervalSince1970: 2_000_000_300.001)
 
-    @Test func cappedLeavesAStampAtTheCeilingAlone() {
-        #expect(LWW.capped(ceiling, now: now) == ceiling)
+    private func remote(_ client: Date, savedAt: Date?, now: Date? = nil) throws -> RemoteStamp {
+        try #require(RemoteStamp(clientUpdatedAt: client, serverUpdated: savedAt, now: now ?? self.savedAt))
     }
 
-    @Test func cappedBringsAStampPastTheCeilingDownToIt() {
-        #expect(LWW.capped(pastCeiling, now: now) == ceiling)
+    @Test func aStampFiveMinutesPastTheServersTimeIsTrusted() throws {
+        let stamp = try remote(limit, savedAt: savedAt)
+        #expect(stamp.isTrusted && stamp.at == limit)
+        #expect(LWW.isRemoteNewer(stamp, than: savedAt))
     }
 
-    @Test func aStampAtTheCeilingCanBeNewer() {
-        #expect(LWW.isRemoteNewer(ceiling, than: now, now: now))
+    @Test func aStampPastThatCountsAsTheServersTimeAndIsNeverNewer() throws {
+        let stamp = try remote(pastLimit, savedAt: savedAt)
+        #expect(!stamp.isTrusted && stamp.at == savedAt)
+        #expect(!LWW.isRemoteNewer(stamp, than: savedAt.addingTimeInterval(-60)))
     }
 
-    @Test func aStampPastTheCeilingIsNeverNewer() {
-        #expect(!LWW.isRemoteNewer(pastCeiling, than: now, now: now))
+    /// Two devices, or one device a day later, must store the same stamp for the same copy.
+    @Test(arguments: [-86_400.0, 0, 400, 86_400]) func thisDevicesClockChangesNothing(offset: TimeInterval) throws {
+        let now = savedAt.addingTimeInterval(offset)
+        #expect(try remote(pastLimit, savedAt: savedAt, now: now) == remote(pastLimit, savedAt: savedAt))
+        #expect(try remote(limit, savedAt: savedAt, now: now) == remote(limit, savedAt: savedAt))
     }
 
-    @Test func anOlderOrEqualStampIsNotNewer() {
-        #expect(!LWW.isRemoteNewer(t0, than: t1, now: now))
-        #expect(!LWW.isRemoteNewer(t0, than: t0, now: now))
+    @Test func withNoServerTimeTheDevicesClockSetsTheLimit() throws {
+        #expect(try remote(limit, savedAt: nil).isTrusted)
+        let stamp = try remote(pastLimit, savedAt: nil)
+        #expect(!stamp.isTrusted && stamp.at == limit)
+    }
+
+    @Test func aRecordWithNoClientStampHasNoRemoteStamp() {
+        #expect(RemoteStamp(clientUpdatedAt: nil, serverUpdated: savedAt, now: savedAt) == nil)
+    }
+
+    @Test func anOlderOrEqualStampIsNotNewer() throws {
+        #expect(!LWW.isRemoteNewer(try remote(t0, savedAt: savedAt), than: t1))
+        #expect(!LWW.isRemoteNewer(try remote(t0, savedAt: savedAt), than: t0))
     }
 
     @Test("guardedVersion bumps only an equal stamp")
