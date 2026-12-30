@@ -21,6 +21,8 @@ On October 24, 2026, a harness run on the Mac deleted the owner's real tasks thr
 (cd GSDKit && swift test)
 ```
 
+If the change touches sync (`GSDSync`, the task or queue repositories, or any place `TaskStore` sets `updatedAt`), also run the `verify-sync-convergence` skill. It checks orderings the package tests don't reach.
+
 If the change is only in `GSDKit` and nothing on screen depends on it, stop here and report.
 
 ## 2. Build every target you affect

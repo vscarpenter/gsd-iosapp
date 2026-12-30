@@ -1,0 +1,418 @@
+--------------------------- MODULE SyncConvergence ---------------------------
+\* One task, two Apple devices (A and B), and the PocketBase server, as this app
+\* syncs them. The task was created and synced before the model starts.
+\*
+\* A copy of the task is [at, v, p]. `at` is the client_updated_at stamp it
+\* carries. `v` names the edit its content came from. `p` names the edit its
+\* placement came from (Saved and the top three pick), because push takes the
+\* content from the queued payload and the placement from the row.
+\*
+\* One tick is 5 seconds, the pull cursor's rewind. A stamp is twice a tick, so
+\* the one-millisecond bump in LWW.guardedVersion is the odd number after it.
+\*
+\* Code, under GSDKit/Sources: GSDSync/SyncEngine.swift, GSDSync/LWW.swift,
+\* GSDSync/SyncCursor.swift, GSDStore/TaskStore.swift,
+\* GSDStore/TaskRepository.swift, GSDStore/SyncQueueRepository.swift,
+\* GSDWire/TaskWireMapper.swift, GSDWire/PocketBaseTaskList.swift,
+\* GSDWire/PocketBaseTaskWrite.swift. When sync runs: App/Sync/SyncCoordinator.swift.
+\* The server's half: docker/pb_hooks/task-write-contract.js in gsd-taskmanager.
+EXTENDS Integers, Sequences, FiniteSets
+
+CONSTANTS
+  MaxTime,      \* the last tick the model reaches
+  LastEdit,     \* the last tick you edit in; time and other tasks go on after it
+  MaxQueue,     \* the most rows one device's syncQueue holds
+  MaxRetries,   \* the retryCount that marks a row failed (5 in recordFailedAttempt)
+  Rewind,       \* the 5 seconds SyncCursor.advance takes off, in ticks
+  Ceiling,      \* LWW.maxClockSkewMs in ticks (5 minutes is 60)
+  OtherTasks,   \* TRUE: a listing can also hold another task's record, saved just now
+  Failures,     \* TRUE: a write can fail, which costs its row a retry
+  LostReplies,  \* TRUE: a write can land while its device sees an error
+  FastClock,    \* TRUE: a client whose clock runs over 5 minutes fast saves the task once
+  Skew,         \* how many ticks B's clock runs ahead of A's and the server's
+  Split,        \* which saves are two steps, so another write can land inside:
+                \*   "pull"  the pull's row read, then its upsert
+                \*   "event" applyRealtime's row read, then its upsert
+                \*   "edit"  TaskStore's enqueue, then its upsert
+  Variant       \* "code", or one broken variant (each is named where it changes a step)
+
+Devices == {"A", "B"}
+Savers == {"pull", "event", "edit"}
+Far == MaxTime + Ceiling + Skew + 1    \* the fast clock's tick: past the ceiling at every tick
+NoCopy == [at |-> 0 - 1, v |-> 0 - 1, p |-> 0 - 1]
+
+VARIABLES
+  now,      \* the server's clock, and A's
+  server,   \* the server's record: a copy, plus `upd`, the tick the server saved it
+  row,      \* each device's row in `tasks`
+  queue,    \* each device's syncQueue rows, oldest first: [at, st, tries]
+  cursor,   \* each device's pull cursor (gsd.sync.lastServerUpdated), in ticks
+  phase,    \* each device's engine: "idle", "apply", "list", or "send"
+  listed,   \* the record the pull's listing returned and has yet to apply
+  mark,     \* maxApplied: the newest `updated` this run's pull has seen, or -1
+  index,    \* the version this push listed for the task, or -1
+  todo,     \* the queue rows (by stamp) this push has yet to try
+  saving,   \* a save whose row write hasn't landed yet, by who is saving
+  events,   \* realtime events on their way to each device
+  newest,   \* ghost: the edit with the newest stamp
+  fastDone  \* ghost: the fast clock has saved the task
+
+vars == <<now, server, row, queue, cursor, phase, listed, mark, index, todo,
+          saving, events, newest, fastDone>>
+engine == <<phase, listed, mark, index, todo>>    \* what one sync or push run holds
+
+\* -------------------------------------------------------------------------
+\* Clocks and last-write-wins (LWW.swift)
+
+SkewOf(d) == IF d = "B" THEN Skew ELSE 0
+Clock(d) == now + SkewOf(d)
+\* The edit a queue row carries: its stamp, back on the server's clock.
+EditOf(d, at) == (at \div 2) - SkewOf(d)
+
+Max(a, b) == IF a > b THEN a ELSE b
+Remove(s, i) == [j \in 1..(Len(s) - 1) |-> IF j < i THEN s[j] ELSE s[j + 1]]
+CopyOf(r) == [at |-> r.at, v |-> r.v, p |-> r.p]
+
+\* LWW.isPastCeiling and LWW.capped
+PastCeiling(d, at) == at > 2 * (Clock(d) + Ceiling)
+Capped(d, at) == IF PastCeiling(d, at) THEN 2 * (Clock(d) + Ceiling) ELSE at
+\* LWW.isRemoteNewer: a stamp past the ceiling is never newer.
+RemoteNewer(d, remote, mine) == ~PastCeiling(d, remote) /\ remote > mine
+\* LWW.guardedVersion: a stamp equal to the listed one goes out a millisecond later.
+Guarded(outgoing, expected) == IF outgoing = expected THEN outgoing + 1 ELSE outgoing
+
+\* -------------------------------------------------------------------------
+
+\* A real write's stamp is at most the fast clock's.
+Stamps == 0..(2 * Far + 1)
+Copy == [at : Stamps, v : 0..Far, p : 0..Far]
+Record == [at : Stamps, v : 0..Far, p : 0..Far, upd : 0..MaxTime]
+NoRecord == [at |-> 0 - 1, v |-> 0 - 1, p |-> 0 - 1, upd |-> 0 - 1]
+QueueRow == [at : Stamps, st : {"pending", "failed"}, tries : 0..MaxRetries]
+
+TypeOK ==
+  /\ now \in 0..MaxTime
+  /\ server \in Record
+  /\ \A d \in Devices :
+       /\ row[d] \in Copy
+       /\ Len(queue[d]) <= MaxQueue
+       /\ \A i \in 1..Len(queue[d]) : queue[d][i] \in QueueRow
+       /\ cursor[d] \in (0 - Rewind)..(MaxTime + Skew)
+       /\ phase[d] \in {"idle", "apply", "list", "send"}
+       /\ listed[d] = NoRecord \/ listed[d] \in Record
+       /\ mark[d] \in (0 - 1)..(MaxTime + Skew)
+       /\ index[d] \in {0 - 1} \cup Stamps
+       /\ \A at \in todo[d] : at \in Stamps
+       /\ \A w \in Savers : saving[d][w] = NoCopy \/ saving[d][w] \in Copy
+       /\ \A c \in events[d] : c \in Copy
+  /\ newest.v \in 0..MaxTime
+  /\ fastDone \in BOOLEAN
+
+Init ==
+  /\ now = 0
+  /\ server = [at |-> 0, v |-> 0, p |-> 0, upd |-> 0]
+  /\ row = [d \in Devices |-> [at |-> 0, v |-> 0, p |-> 0]]
+  /\ queue = [d \in Devices |-> << >>]
+  /\ cursor = [d \in Devices |-> 0 - Rewind]
+  /\ phase = [d \in Devices |-> "idle"]
+  /\ listed = [d \in Devices |-> NoRecord]
+  /\ mark = [d \in Devices |-> 0 - 1]
+  /\ index = [d \in Devices |-> 0 - 1]
+  /\ todo = [d \in Devices |-> {}]
+  /\ saving = [d \in Devices |-> [w \in Savers |-> NoCopy]]
+  /\ events = [d \in Devices |-> {}]
+  /\ newest = [at |-> 0, v |-> 0]
+  /\ fastDone = FALSE
+
+Other(d) == CHOOSE e \in Devices : e # d
+
+\* hasQueuedWriteHoldingOff, and the same check in applyRealtime. queue.all()
+\* includes failed rows, so any row holds a far-future copy off.
+HoldsOff(d, at) == Variant # "no-hold-off" /\ PastCeiling(d, at) /\ queue[d] # << >>
+
+\* LWW.resolve on the capped stamp: only a strictly newer remote is taken.
+Takes(d, at) ==
+  /\ ~HoldsOff(d, at)
+  /\ \/ Capped(d, at) > row[d].at
+     \/ Variant = "apply-ignores-stamps"
+
+Ingested(d, c) == [at |-> Capped(d, c.at), v |-> c.v, p |-> c.p]
+
+\* Whoever decides to save `copy` on d's row: at once, or as a second step that
+\* overwrites whatever the row holds by then (TaskRepository.upsert has no check).
+Saves(d, who, copy) ==
+  IF who \in Split
+  THEN /\ saving' = [saving EXCEPT ![d][who] = copy]
+       /\ UNCHANGED row
+  ELSE /\ row' = [row EXCEPT ![d] = copy]
+       /\ UNCHANGED saving
+
+\* -------------------------------------------------------------------------
+\* You edit the task. TaskStore reads its clock for updatedAt, then
+\* upsertEnqueued writes the queue row and the task row, in that order. The
+\* stamp is the clock's, even when the row already carries a later one.
+YouEdit(d) ==
+  /\ now < LastEdit /\ Len(queue[d]) < MaxQueue
+  /\ saving[d]["edit"] = NoCopy
+  /\ now' = now + 1
+  /\ LET stamp == 2 * (now + 1 + SkewOf(d))
+         copy == [at |-> stamp, v |-> now + 1, p |-> now + 1]
+     IN /\ queue' = [queue EXCEPT ![d] = Append(@, [at |-> stamp, st |-> "pending", tries |-> 0])]
+        /\ Saves(d, "edit", copy)
+        /\ newest' = IF stamp > newest.at THEN [at |-> stamp, v |-> now + 1] ELSE newest
+  /\ UNCHANGED <<server, cursor, engine, events, fastDone>>
+
+\* The second half of a split save.
+RowWriteLands(d, who) ==
+  /\ saving[d][who] # NoCopy
+  /\ row' = [row EXCEPT ![d] = saving[d][who]]
+  /\ saving' = [saving EXCEPT ![d][who] = NoCopy]
+  /\ phase' = IF who = "pull" THEN [phase EXCEPT ![d] = "list"] ELSE phase
+  /\ UNCHANGED <<now, server, queue, cursor, listed, mark, index, todo, events,
+                 newest, fastDone>>
+
+TimePasses ==
+  /\ now < MaxTime /\ now' = now + 1
+  /\ UNCHANGED <<server, row, queue, cursor, engine, saving, events,
+                 newest, fastDone>>
+
+\* -------------------------------------------------------------------------
+\* sync(): one run at a time per device (isSyncing). requeueFailed runs first on
+\* launch, foreground, Sync Now, and a regained network, never on the timer.
+\* Then pull() lists every record with updated >= cursor in one request.
+HasFailed(d) == \E i \in 1..Len(queue[d]) : queue[d][i].st = "failed"
+Revived(q) == [i \in 1..Len(q) |->
+  IF q[i].st = "failed" THEN [q[i] EXCEPT !.st = "pending", !.tries = 0] ELSE q[i]]
+
+\* What the cursor compares and follows. The code uses the server's `updated`.
+CursorStamp(r) == IF Variant = "cursor-follows-client-stamps" THEN r.at \div 2 ELSE r.upd
+
+SyncStarts(d, other, revive) ==
+  /\ phase[d] = "idle"
+  /\ other => OtherTasks
+  /\ revive => HasFailed(d)
+  /\ queue' = IF revive THEN [queue EXCEPT ![d] = Revived(@)] ELSE queue
+  /\ LET lists == CursorStamp(server) >= cursor[d]
+         seen == Max(IF other THEN now ELSE 0 - 1, IF lists THEN CursorStamp(server) ELSE 0 - 1)
+     IN /\ listed' = [listed EXCEPT ![d] = IF lists THEN server ELSE NoRecord]
+        /\ phase' = [phase EXCEPT ![d] = IF lists THEN "apply" ELSE "list"]
+        /\ mark' = [mark EXCEPT ![d] = IF other THEN now ELSE 0 - 1]
+        /\ cursor' = IF Variant = "cursor-moves-before-apply" /\ seen >= 0
+                     THEN [cursor EXCEPT ![d] = seen - Rewind] ELSE cursor
+  /\ UNCHANGED <<now, server, row, index, todo, saving, events, newest, fastDone>>
+
+\* pull()'s loop body for this task: hold off, move maxApplied, then compare and
+\* upsert. A held-off record doesn't move maxApplied, though another task's can.
+PullApplies(d) ==
+  /\ phase[d] = "apply" /\ listed[d] # NoRecord
+  /\ LET r == listed[d] IN
+     /\ mark' = IF HoldsOff(d, r.at) THEN mark ELSE [mark EXCEPT ![d] = Max(@, CursorStamp(r))]
+     /\ IF Takes(d, r.at)
+        THEN /\ Saves(d, "pull", Ingested(d, CopyOf(r)))
+             /\ phase' = IF "pull" \in Split THEN phase ELSE [phase EXCEPT ![d] = "list"]
+        ELSE /\ UNCHANGED <<row, saving>>
+             /\ phase' = [phase EXCEPT ![d] = "list"]
+  /\ listed' = [listed EXCEPT ![d] = NoRecord]
+  /\ UNCHANGED <<now, server, queue, cursor, index, todo, events, newest, fastDone>>
+
+\* -------------------------------------------------------------------------
+\* push(): one listing of the server's versions, then the pending rows in order.
+\* sync() gets here after its pull. pushNow(), the push 1.5 seconds after an
+\* edit, starts here and pulls nothing.
+Pending(d) == {i \in 1..Len(queue[d]) : queue[d][i].st = "pending"}
+
+\* The run is over: cursor.advance(maxApplied), which does nothing without one.
+Finishes(d) ==
+  /\ phase' = [phase EXCEPT ![d] = "idle"]
+  /\ cursor' = IF mark[d] >= 0 /\ Variant # "cursor-moves-before-apply"
+               THEN [cursor EXCEPT ![d] = mark[d] - Rewind] ELSE cursor
+  /\ mark' = [mark EXCEPT ![d] = 0 - 1]
+  /\ index' = [index EXCEPT ![d] = 0 - 1]
+  /\ todo' = [todo EXCEPT ![d] = {}]
+
+\* remoteIndex(), then queue.pending(). They are two reads, but an edit queued
+\* between them acts the same as one queued just before. With nothing to send,
+\* the run finishes here.
+PushLists(d) ==
+  /\ phase[d] = "list" \/ (phase[d] = "idle" /\ Pending(d) # {})
+  /\ IF Pending(d) = {}
+     THEN Finishes(d)
+     ELSE /\ phase' = [phase EXCEPT ![d] = "send"]
+          /\ index' = [index EXCEPT ![d] = server.at]
+          /\ todo' = [todo EXCEPT ![d] = {queue[d][i].at : i \in Pending(d)}]
+          /\ UNCHANGED <<cursor, mark>>
+  /\ UNCHANGED <<now, server, row, queue, listed, saving, events, newest, fastDone>>
+
+\* The loop takes rows oldest first. isDue skips a row that is waiting out its
+\* backoff, which only a row that has failed before can be.
+Trying(d, i) ==
+  /\ phase[d] = "send" /\ i \in 1..Len(queue[d])
+  /\ queue[d][i].st = "pending" /\ queue[d][i].at \in todo[d]
+  /\ \A j \in 1..(i - 1) : queue[d][j].at \in todo[d] => queue[d][j].tries > 0
+Later(d, i) == [todo EXCEPT ![d] = {at \in @ : at > queue[d][i].at}]
+
+\* The payload guard: the listed version is newer, so the row is dropped unsent.
+Stale(d, i) ==
+  /\ RemoteNewer(d, index[d], queue[d][i].at)
+  /\ Variant # "push-overwrites-newer"
+
+\* conditionalWrite in the server's hook compares expected_version with the
+\* stored version in the transaction that saves.
+VersionMatches(d) == server.at = index[d] \/ Variant = "push-without-compare"
+
+PushDrops(d, i) ==
+  /\ Trying(d, i) /\ Stale(d, i)
+  /\ queue' = [queue EXCEPT ![d] = Remove(@, i)]
+  /\ todo' = Later(d, i)
+  /\ UNCHANGED <<now, server, row, cursor, phase, listed, mark, index, saving,
+                 events, newest, fastDone>>
+
+\* The server saves the payload, stamped by guardedVersion, with the placement of
+\* the row as it is now (TaskWireMapper.toWire(_:current:)). Only the other device
+\* gets the event: applyRealtime drops an event carrying its own device_id.
+ServerSaves(d, i) ==
+  LET sent == Guarded(queue[d][i].at, index[d])
+      copy == [at |-> sent, v |-> EditOf(d, queue[d][i].at), p |-> row[d].p]
+  IN /\ server' = [at |-> copy.at, v |-> copy.v, p |-> copy.p, upd |-> now]
+     /\ events' = [events EXCEPT ![Other(d)] = @ \cup {copy}]
+
+\* updateTaskGuarded returns 204: the index takes the new version, restampIfUnchanged
+\* gives a bumped stamp to the row if it's still that edit, and the row leaves the queue.
+PushSends(d, i) ==
+  /\ Trying(d, i) /\ ~Stale(d, i) /\ VersionMatches(d)
+  /\ ServerSaves(d, i)
+  /\ LET at == queue[d][i].at
+         sent == Guarded(at, index[d])
+     IN /\ index' = [index EXCEPT ![d] = sent]
+        /\ row' = IF row[d].at = at THEN [row EXCEPT ![d].at = sent] ELSE row
+  /\ queue' = [queue EXCEPT ![d] = Remove(@, i)]
+  /\ todo' = Later(d, i)
+  /\ UNCHANGED <<now, cursor, phase, listed, mark, saving, newest, fastDone>>
+
+\* 412: another device wrote after the listing. The row stays, uncharged.
+PushRefused(d, i) ==
+  /\ Trying(d, i) /\ ~Stale(d, i) /\ ~VersionMatches(d)
+  /\ queue' = IF Variant = "refused-push-drops-row" THEN [queue EXCEPT ![d] = Remove(@, i)] ELSE queue
+  /\ todo' = Later(d, i)
+  /\ UNCHANGED <<now, server, row, cursor, phase, listed, mark, index, saving,
+                 events, newest, fastDone>>
+
+\* recordFailedAttempt: one retry spent, and the row is marked failed at the last one.
+Charged(d, i) ==
+  LET tries == queue[d][i].tries + 1 IN
+  IF tries >= MaxRetries /\ Variant = "failed-row-dropped"
+  THEN [queue EXCEPT ![d] = Remove(@, i)]
+  ELSE [queue EXCEPT ![d][i] = [@ EXCEPT !.tries = tries,
+                                          !.st = IF tries >= MaxRetries THEN "failed" ELSE "pending"]]
+
+\* The write fails and nothing lands: no network, a 5xx, an unreadable version.
+PushFails(d, i) ==
+  /\ Failures
+  /\ Trying(d, i) /\ ~Stale(d, i)
+  /\ queue' = Charged(d, i)
+  /\ todo' = Later(d, i)
+  /\ UNCHANGED <<now, server, row, cursor, phase, listed, mark, index, saving,
+                 events, newest, fastDone>>
+
+\* The write lands, but its reply is lost, so the device charges the row anyway.
+PushUnheard(d, i) ==
+  /\ LostReplies
+  /\ Trying(d, i) /\ ~Stale(d, i) /\ VersionMatches(d)
+  /\ ServerSaves(d, i)
+  /\ queue' = Charged(d, i)
+  /\ todo' = Later(d, i)
+  /\ UNCHANGED <<now, row, cursor, phase, listed, mark, index, saving, newest, fastDone>>
+
+\* The loop is out of rows to try, or a 429 ended it. Either way the run goes on
+\* to the reconcile, which leaves a task the server lists alone, and finishes.
+PushDone(d) ==
+  /\ phase[d] = "send"
+  /\ Finishes(d)
+  /\ UNCHANGED <<now, server, row, queue, listed, saving, events, newest, fastDone>>
+
+\* Anything that throws out of the run: a listing that fails, a 401, a sign-out.
+\* The cursor stays where the last finished run left it.
+SyncFails(d) ==
+  /\ phase[d] # "idle" /\ saving[d]["pull"] = NoCopy
+  /\ phase' = [phase EXCEPT ![d] = "idle"]
+  /\ listed' = [listed EXCEPT ![d] = NoRecord]
+  /\ mark' = [mark EXCEPT ![d] = 0 - 1]
+  /\ index' = [index EXCEPT ![d] = 0 - 1]
+  /\ todo' = [todo EXCEPT ![d] = {}]
+  /\ UNCHANGED <<now, server, row, queue, cursor, saving, events, newest, fastDone>>
+
+\* -------------------------------------------------------------------------
+\* applyRealtime. SyncCoordinator's stream loop hands it one event at a time.
+\* It never moves the cursor.
+EventArrives(d) ==
+  \E c \in events[d] :
+    /\ saving[d]["event"] = NoCopy
+    /\ events' = [events EXCEPT ![d] = @ \ {c}]
+    /\ IF Takes(d, c.at) THEN Saves(d, "event", Ingested(d, c)) ELSE UNCHANGED <<row, saving>>
+    /\ UNCHANGED <<now, server, queue, cursor, engine, newest, fastDone>>
+
+\* The stream runs only in the foreground and has no replay, so an event sent
+\* while the app is away, offline, or reconnecting never arrives.
+EventLost(d) ==
+  \E c \in events[d] :
+    /\ events' = [events EXCEPT ![d] = @ \ {c}]
+    /\ UNCHANGED <<now, server, row, queue, cursor, engine, saving, newest, fastDone>>
+
+\* Another client, its clock more than 5 minutes fast, saves the task.
+FastClockSaves ==
+  /\ FastClock /\ ~fastDone
+  /\ LET copy == [at |-> 2 * Far, v |-> Far, p |-> Far] IN
+     /\ server' = [at |-> copy.at, v |-> copy.v, p |-> copy.p, upd |-> now]
+     /\ events' = [d \in Devices |-> events[d] \cup {copy}]
+  /\ fastDone' = TRUE
+  /\ UNCHANGED <<now, row, queue, cursor, engine, saving, newest>>
+
+Next ==
+  \/ \E d \in Devices : YouEdit(d)
+  \/ \E d \in Devices, who \in Savers : RowWriteLands(d, who)
+  \/ TimePasses
+  \/ \E d \in Devices, other \in BOOLEAN, revive \in BOOLEAN : SyncStarts(d, other, revive)
+  \/ \E d \in Devices : PullApplies(d)
+  \/ \E d \in Devices : PushLists(d)
+  \/ \E d \in Devices, i \in 1..MaxQueue : PushDrops(d, i)
+  \/ \E d \in Devices, i \in 1..MaxQueue : PushSends(d, i)
+  \/ \E d \in Devices, i \in 1..MaxQueue : PushRefused(d, i)
+  \/ \E d \in Devices, i \in 1..MaxQueue : PushFails(d, i)
+  \/ \E d \in Devices, i \in 1..MaxQueue : PushUnheard(d, i)
+  \/ \E d \in Devices : PushDone(d)
+  \/ \E d \in Devices : SyncFails(d)
+  \/ \E d \in Devices : EventArrives(d)
+  \/ \E d \in Devices : EventLost(d)
+  \/ FastClockSaves
+
+Spec == Init /\ [][Next]_vars
+
+\* The device's next pull would replace its copy with the server's.
+NextPullChanges(d) ==
+  /\ CursorStamp(server) >= cursor[d] /\ Takes(d, server.at)
+  /\ row[d].v # server.v \/ row[d].p # server.p
+
+\* Both devices are quiet: nothing left to send, not even a failed row, no run or
+\* save under way, no event on its way, and another sync would change nothing. A
+\* split that is still here stays until someone edits the task again.
+Quiet == \A d \in Devices :
+  /\ queue[d] = << >>
+  /\ phase[d] = "idle"
+  /\ \A who \in Savers : saving[d][who] = NoCopy
+  /\ events[d] = {}
+  /\ ~NextPullChanges(d)
+
+\* Once both devices are quiet, both hold the server's copy of the task.
+QuietMeansSameCopy == Quiet =>
+  \A d \in Devices : row[d].v = server.v /\ row[d].p = server.p
+
+\* Once both devices are quiet, the server holds the newest edit, whole.
+QuietMeansNewestEdit == Quiet => server.v = newest.v /\ server.p = newest.v
+
+\* An edit not yet sent stays on your screen until an edit newer by
+\* client_updated_at replaces it. A fast clock's copy never does.
+UnsentEditStays == \A d \in Devices : \A i \in 1..Len(queue[d]) :
+  \/ saving[d]["edit"].at = queue[d][i].at
+  \/ row[d].v # Far /\ row[d].at >= queue[d][i].at
+
+=============================================================================
