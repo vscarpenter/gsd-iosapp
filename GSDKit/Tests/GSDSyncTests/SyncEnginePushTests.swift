@@ -244,6 +244,7 @@ struct SyncEnginePushTests {
         func enqueueIfLive(_ item: SyncQueueItem) async throws -> Bool {
             try await firstWrite(item); return try await base.enqueueIfLive(item)
         }
+        func raiseEdits(of taskId: String, past stamp: Date) async throws { try await base.raiseEdits(of: taskId, past: stamp) }
         func enqueueClearingWrites(_ item: SyncQueueItem) async throws { try await base.enqueueClearingWrites(item) }
         func pending() async throws -> [SyncQueueItem] { try await base.pending() }
         func update(_ item: SyncQueueItem) async throws { try await base.update(item) }

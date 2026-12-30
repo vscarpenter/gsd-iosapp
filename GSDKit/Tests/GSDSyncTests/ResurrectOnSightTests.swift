@@ -23,12 +23,17 @@ actor AccountServer: RequestExecuting {
     private var listingFails = false
     private var onListing: (@Sendable () -> Void)?
 
+    /// The server's `updated` for a save that arrived a second after the edit.
+    private static func savedJustAfter(_ clientUpdatedAt: String) -> String {
+        WireDate.parse(clientUpdatedAt).map { WireDate.formatPocketBase($0.addingTimeInterval(1)) } ?? "2026-11-01 10:00:01.000Z"
+    }
+
     func add(_ taskId: String, title: String = "Call the venue", clientUpdatedAt: String = "2026-11-01T10:00:00.000Z",
-             dueDate: String = "") {
+             dueDate: String = "", updated: String? = nil) {
         records[taskId] = ["id": "rec_\(taskId)", "task_id": taskId, "owner": "u1", "title": title, "description": "",
                            "due_date": dueDate,
                            "urgent": true, "important": true, "client_created_at": "2026-10-01T10:00:00.000Z",
-                           "client_updated_at": clientUpdatedAt, "updated": "2026-11-01 10:00:01.000Z", "device_id": "web"]
+                           "client_updated_at": clientUpdatedAt, "updated": updated ?? Self.savedJustAfter(clientUpdatedAt), "device_id": "web"]
     }
 
     /// A record this build can't read (a wrong-typed field) but can still identify: the ordinary pull
@@ -75,6 +80,7 @@ actor AccountServer: RequestExecuting {
             let taskId = try #require(body["task_id"] as? String)
             var record = records[taskId] ?? ["id": "rec_\(taskId)", "updated": "2026-11-07 12:00:00.000Z"]
             record.merge(body.filter { $0.key != "id" }) { _, new in new }
+            if let stamp = body["client_updated_at"] as? String { record["updated"] = Self.savedJustAfter(stamp) }
             records[taskId] = record
             writtenTaskIds.append(taskId)
             if method == "PATCH" { patches.append((taskId, body["title"] as? String)) }
@@ -285,7 +291,7 @@ struct ResurrectOnSightTests {
     @Test("a held-off remembered id stays for the next run")
     func aHeldOffRememberedIdStays() async throws {
         let stack = try makeStack(.signedIn)
-        await stack.server.add("t1", clientUpdatedAt: "2027-06-01T00:00:00.000Z")
+        await stack.server.add("t1", clientUpdatedAt: "2027-06-01T00:00:00.000Z", updated: "2026-11-01 10:00:01.000Z")
         await stack.server.add("t2")
         try await stack.seedTrashed("t1")
         try await stack.seedTrashed("t2")

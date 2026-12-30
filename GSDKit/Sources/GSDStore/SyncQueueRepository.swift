@@ -19,6 +19,12 @@ public protocol SyncQueueRepository: Sendable {
     /// The first-sync seed uses it so a task archived or trashed after the seed read its list gets no
     /// update queued behind that delete. Every conformer implements the check and the insert as one step.
     func enqueueIfLive(_ item: SyncQueueItem) async throws -> Bool
+    /// Stamps a task's queued creates and updates after `stamp`, a millisecond apart and oldest first, and
+    /// gives its row the new stamp of the edit it shows. An edit already stamped later keeps its stamp. When
+    /// the row is newer than the last edit, that edit already lost to it, so it carries the row's copy from
+    /// here on, or the new stamp would bring the loser back. All of it is one write: if only the first edit
+    /// moved, the second would look older once the first was sent.
+    func raiseEdits(of taskId: String, past stamp: Date) async throws
     func allTaskIds() async throws -> Set<String>      // pending + failed
     func all() async throws -> [SyncQueueItem]          // every item (pending + failed), timestamp asc — health checks (5d)
 }
@@ -69,6 +75,30 @@ public final class GRDBSyncQueueRepository: SyncQueueRepository {
         }
     }
 
+    public func raiseEdits(of taskId: String, past stamp: Date) async throws {
+        try await dbWriter.write { db in
+            let row = try TaskRecord.fetchOne(db, key: taskId)?.toDomain()
+            var edits = try SyncQueueRecord.writes(of: [taskId]).fetchAll(db).map { try $0.toDomain() }
+                .sorted { ($0.timestamp, $0.payload?.updatedAt ?? .distantPast) < ($1.timestamp, $1.payload?.updatedAt ?? .distantPast) }
+            if let row, let newest = edits.last?.payload, Self.ms(row.updatedAt) > Self.ms(newest.updatedAt) {
+                edits[edits.count - 1].payload = row
+            }
+            var last = stamp
+            for var edit in edits {
+                guard let old = edit.payload?.updatedAt else { continue }
+                last = max(old, last.addingTimeInterval(0.001))
+                edit.payload?.updatedAt = last
+                try SyncQueueRecord(edit).update(db)
+                if let row, Self.ms(row.updatedAt) == Self.ms(old) {
+                    try db.execute(sql: "UPDATE tasks SET updatedAt = ? WHERE id = ?", arguments: [last, taskId])
+                }
+            }
+        }
+    }
+
+    // Rounds, as `GRDBTaskRepository` does: a stamp can read back a hair below its millisecond.
+    private static func ms(_ date: Date) -> Int { Int((date.timeIntervalSince1970 * 1000).rounded()) }
+
     public func remove(id: String) async throws {
         try await dbWriter.write { db in _ = try SyncQueueRecord.deleteOne(db, key: id) }
     }
@@ -95,6 +125,7 @@ public struct NoopSyncQueueRepository: SyncQueueRepository {
     public func update(_ item: SyncQueueItem) async throws {}
     public func enqueueClearingWrites(_ item: SyncQueueItem) async throws {}
     public func enqueueIfLive(_ item: SyncQueueItem) async throws -> Bool { false }
+    public func raiseEdits(of taskId: String, past stamp: Date) async throws {}
     public func remove(id: String) async throws {}
     public func allTaskIds() async throws -> Set<String> { [] }
     public func all() async throws -> [SyncQueueItem] { [] }

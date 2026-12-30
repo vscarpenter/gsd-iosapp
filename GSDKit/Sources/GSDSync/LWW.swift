@@ -17,26 +17,11 @@ enum LWW {
         return .noOp                                   // equal ms → don't overwrite
     }
 
-    /// Tolerated forward skew for a client-stamped `client_updated_at`. The stamp comes from the
-    /// writing device's clock, so a value past this can't be trusted and must not win every
-    /// comparison from then on.
-    private static let maxClockSkewMs = Int(EditStamp.maxClockSkew * 1000)
-
-    /// Whether a remote stamp is too far ahead to trust. Exactly at the ceiling is still trusted.
-    static func isPastCeiling(_ remote: Date, now: Date) -> Bool { ms(remote) > ceilingMs(now) }
-
-    /// A remote stamp as ingested: anything past the ceiling comes down to it (web
-    /// `clampClientTimestamp`). Compare and store this value, or a stored far-future stamp would
-    /// beat every later edit from other devices.
-    static func capped(_ remote: Date, now: Date) -> Date {
-        isPastCeiling(remote, now: now) ? Date(timeIntervalSince1970: Double(ceilingMs(now)) / 1000) : remote
-    }
-
     /// Whether a remote stamp may overrule a queued write or a tombstone (web `isRemoteNewer`,
-    /// `isRemoteNewerThanArchive`). A far-future stamp is never newer. Comparing its capped value
-    /// here would resurrect tombstones and block the local edit that heals the record.
-    static func isRemoteNewer(_ remote: Date, than local: Date, now: Date) -> Bool {
-        !isPastCeiling(remote, now: now) && ms(remote) > ms(local)
+    /// `isRemoteNewerThanArchive`). An untrusted stamp is never newer. Comparing the time it stands
+    /// for here would resurrect tombstones and block the local edit that heals the record.
+    static func isRemoteNewer(_ remote: RemoteStamp, than local: Date) -> Bool {
+        remote.isTrusted && ms(remote.at) > ms(local)
     }
 
     /// The `client_updated_at` a guarded write sends. The server rejects a write whose stamp equals the
@@ -48,9 +33,30 @@ enum LWW {
         return WireDate.format(stamp.addingTimeInterval(0.001))
     }
 
-    private static func ceilingMs(_ now: Date) -> Int { ms(now) + maxClockSkewMs }
-
     // Rounds, as GRDB's .datetime, the queue's JSON, and `WireDate` do. A stored stamp can read back a hair
     // below its millisecond, and truncating it would compare that row as a millisecond older.
-    private static func ms(_ date: Date) -> Int { Int((date.timeIntervalSince1970 * 1000).rounded()) }
+    fileprivate static func ms(_ date: Date) -> Int { Int((date.timeIntervalSince1970 * 1000).rounded()) }
+}
+
+/// A remote copy's `client_updated_at`, checked against the time the server saved that copy.
+///
+/// The stamp comes from the writing device's clock. One more than 5 minutes past the server's `updated`
+/// can't be trusted, and must not win every comparison from then on, so the copy counts as an edit made
+/// when the server saved it. `updated` is the same for every device and doesn't move as time passes, so
+/// they all store the same stamp, and the next edit beats it everywhere. This device's own clock would
+/// give each device a different one.
+struct RemoteStamp: Equatable {
+    /// The stamp to compare and to store. Never store an untrusted `client_updated_at` as it came.
+    let at: Date
+    /// False when the writing device's clock ran too far ahead. Exactly 5 minutes is still trusted.
+    let isTrusted: Bool
+
+    /// Nil when there is no usable `client_updated_at`. Without a usable `updated`, the stamp is checked
+    /// against this device's clock and comes down to 5 minutes past it (web `clampClientTimestamp`).
+    init?(clientUpdatedAt: Date?, serverUpdated: Date?, now: Date) {
+        guard let clientUpdatedAt else { return nil }
+        let limit = (serverUpdated ?? now).addingTimeInterval(EditStamp.maxClockSkew)
+        isTrusted = LWW.ms(clientUpdatedAt) <= LWW.ms(limit)
+        at = isTrusted ? clientUpdatedAt : serverUpdated ?? limit
+    }
 }

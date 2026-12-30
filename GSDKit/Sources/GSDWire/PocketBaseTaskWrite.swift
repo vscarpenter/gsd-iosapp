@@ -1,6 +1,6 @@
 import Foundation
 
-/// The four fields push and deletion reconcile need from a remote record. Decoded on its own,
+/// The five fields push and deletion reconcile need from a remote record. Decoded on its own,
 /// so a record whose other fields are malformed still counts as present on the server (parity
 /// S10). A record missing `id` or `task_id` can't be identified and fails to decode.
 struct RemoteTaskIdentity: Decodable, Sendable {
@@ -11,12 +11,15 @@ struct RemoteTaskIdentity: Decodable, Sendable {
     let clientUpdatedAt: String?
     /// Raw `device_id`: the device that wrote the record last. Missing or a non-string reads as nil.
     let deviceId: String?
+    /// Raw `updated`: when the server last saved the record. Missing or a non-string reads as nil.
+    let updated: String?
 
     private enum CodingKeys: String, CodingKey {
         case recordId = "id"
         case taskId = "task_id"
         case clientUpdatedAt = "client_updated_at"
         case deviceId = "device_id"
+        case updated
     }
 
     init(from decoder: Decoder) throws {
@@ -28,6 +31,7 @@ struct RemoteTaskIdentity: Decodable, Sendable {
         }
         clientUpdatedAt = try? c.decodeIfPresent(String.self, forKey: .clientUpdatedAt)
         deviceId = try? c.decodeIfPresent(String.self, forKey: .deviceId)
+        updated = try? c.decodeIfPresent(String.self, forKey: .updated)
     }
 }
 
@@ -40,13 +44,17 @@ package struct RemoteIndexEntry: Sendable, Equatable {
     package let clientUpdatedAt: Date?
     /// The listing's `device_id`: which device wrote the record last. Nil when absent.
     package let deviceId: String?
+    /// When the server last saved the record. Nil when the listing had no usable time, and for a version
+    /// this push wrote itself.
+    package let serverUpdated: Date?
 
     /// `clientUpdatedAt` is derived from `version`, so the two can't disagree.
-    package init(recordId: String, version: String?, deviceId: String? = nil) {
+    package init(recordId: String, version: String?, deviceId: String? = nil, updated: String? = nil) {
         self.recordId = recordId
         self.version = version
         self.deviceId = deviceId
         self.clientUpdatedAt = version.flatMap(WireDate.parse)
+        self.serverUpdated = updated.flatMap(WireDate.parse)
     }
 }
 
@@ -62,7 +70,7 @@ extension PocketBaseClient {
         }
         var index: [String: RemoteIndexEntry] = [:]
         for r in listing.items {
-            index[r.taskId] = RemoteIndexEntry(recordId: r.recordId, version: r.clientUpdatedAt, deviceId: r.deviceId)
+            index[r.taskId] = RemoteIndexEntry(recordId: r.recordId, version: r.clientUpdatedAt, deviceId: r.deviceId, updated: r.updated)
         }
         return index
     }

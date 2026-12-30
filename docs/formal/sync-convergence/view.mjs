@@ -10,8 +10,10 @@ const sameCopy = (a, b) => a.v === b.v && a.p === b.p;
 const isSaving = (v, d, who) => v.saving[d][who].at >= 0;
 const changed = (from, to, key, d) => JSON.stringify(from[key][d]) !== JSON.stringify(to[key][d]);
 
+// An untrusted stamp counts as the time the server saved it: halfway into that 8-stamp tick.
+const stampOf = (r) => (isFast(r) ? 8 * r.upd + 4 : r.at);
 const nextPullChanges = (v, d) =>
-  v.server.upd >= v.cursor[d] && v.server.at > v.row[d].at && !sameCopy(v.row[d], v.server);
+  v.server.upd >= v.cursor[d] && stampOf(v.server) > v.row[d].at && !sameCopy(v.row[d], v.server);
 
 const quiet = (v) =>
   DEVICES.every(
@@ -69,6 +71,7 @@ export const step = (action, from, to) => {
       return changed(from, to, "row", d) ? `${d} takes the listed copy` : `${d} checks the listed copy`;
     }
     case "PushLists": return `${by("phase")} lists the server's versions before sending`;
+    case "PushRaises": return `${by("phase")} restamps its unsent edits after the fast clock's save`;
     case "PushDrops": return `${by("queue")} drops its edit as older than the server's`;
     case "PushSends": return `${by("queue")} sends its edit`;
     case "PushRefused": return `the server refuses ${by("todo", "queue")}'s write, and the edit stays queued`;
