@@ -15,10 +15,14 @@ public struct SyncHealth: Equatable, Sendable {
 
     public static func evaluate(oldestPendingMs: Int?, failedCount: Int, tokenExpiry: Date?,
                                 online: Bool, now: Date, sessionEnded: Bool = false,
+                                e2eePausedMessage: String? = nil,
                                 staleThresholdSeconds: TimeInterval = 3600) -> SyncHealth {
         if sessionEnded {
             return SyncHealth(level: .warning,
                               message: String(localized: "Your session ended. Sign in again to keep syncing."))
+        }
+        if let e2eePausedMessage {
+            return SyncHealth(level: .warning, message: e2eePausedMessage)
         }
         if !online {
             return SyncHealth(level: .warning,

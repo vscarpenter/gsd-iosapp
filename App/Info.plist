@@ -39,6 +39,8 @@
 	<false/>
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.productivity</string>
+	<key>NSFaceIDUsageDescription</key>
+	<string>Verify your identity before resetting your sync encryption passphrase.</string>
 	<key>UIApplicationShortcutItems</key>
 	<array>
 		<dict>

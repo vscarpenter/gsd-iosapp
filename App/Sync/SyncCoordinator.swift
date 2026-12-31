@@ -20,6 +20,15 @@ final class SyncCoordinator {
     /// The server ended the session, and nobody has signed in or out since. Settings says so
     /// beside the sign-in buttons.
     private(set) var sessionEnded = false
+    /// Non-nil when sync is paused because E2EE needs unlock, migration, rotation, or user review.
+    private(set) var e2eePaused: E2EEStatus?
+    private(set) var e2eeActive = false
+
+    var isE2EEPaused: Bool { e2eePaused != nil }
+
+    /// Optional callbacks set by GSDApp so sign-out clears DEK (preserving TOFU pin) and erase clears both.
+    @ObservationIgnored var onSignOutCleanup: (() -> Void)?
+    @ObservationIgnored var onEraseCleanup: (() -> Void)?
 
     private let engine: SyncEngine
     private let realtime: PocketBaseRealtime
@@ -120,9 +129,26 @@ final class SyncCoordinator {
     /// local tasks are NOT wiped). Keeps the engine out of `SessionStore`.
     func signedOut() {
         heldForAccountDeletion = false
+        e2eePaused = nil
+        e2eeActive = false
         clearEndedSession()
         stop()
+        onSignOutCleanup?()
         _Concurrency.Task { await engine.resetCursor() }
+    }
+
+    func updateObservedE2EEStatus(_ status: E2EEStatus) async {
+        await engine.setObservedE2EEStatus(status)
+        e2eeActive = status.isEncryptedActive
+        e2eePaused = status.isSyncPaused ? status : nil
+        if active && signedIn() {
+            if status.isSyncPaused {
+                sseTask?.cancel(); sseTask = nil
+            } else {
+                startSSE()
+            }
+        }
+        await refreshHealth()
     }
 
     /// Account deletion: no sync and no realtime until it ends. Each server delete arrives here as a
@@ -195,6 +221,7 @@ final class SyncCoordinator {
             await refreshStatus()
             return false
         }
+        onEraseCleanup?()
         await refreshStatus()
         return true
     }
@@ -251,18 +278,19 @@ final class SyncCoordinator {
         sseTask = _Concurrency.Task { [weak self] in
             var backoff = 1.0
             while let self, !_Concurrency.Task.isCancelled, self.signedIn(), self.active {
+                if self.isE2EEPaused { return }
                 guard let token = await self.tokenProvider() else {
-                    // Transient token gap (refresh in flight) — back off and retry; don't kill realtime
-                    // for the whole foreground session. A real sign-out drops `signedIn()` → loop exits.
                     try? await _Concurrency.Task.sleep(for: .seconds(min(backoff, 30)))
                     backoff = min(backoff * 2, 30)
                     continue
                 }
+                let isEncrypted = self.e2eeActive
+                let collection = isEncrypted ? "encrypted_tasks" : "tasks"
                 do {
-                    for try await data in self.realtime.events(token: token) {
+                    for try await data in self.realtime.events(token: token, collection: collection) {
                         if _Concurrency.Task.isCancelled { return }
                         backoff = 1.0                       // a healthy stream resets the reconnect backoff
-                        await self.engine.applyRealtime(rawData: data)
+                        await self.engine.applyRealtime(rawData: data, encrypted: isEncrypted)
                         await self.refreshStatus()
                     }
                 } catch { /* fall through to reconnect */ }
@@ -310,9 +338,26 @@ final class SyncCoordinator {
     private func apply(_ result: SyncResult) {
         if result.skipped { return }                  // a concurrent in-flight sync owns the phase
         if result.sessionRejected { endSession(); return }
+        if let paused = result.e2eePaused {
+            e2eePaused = paused
+            e2eeActive = false
+            sseTask?.cancel(); sseTask = nil
+            phase = .idle
+            _Concurrency.Task { await self.refreshStatus() }
+            return
+        }
+        e2eePaused = nil
         if !result.notSignedIn { lastSync = result }  // a no-op (no token) isn't a successful sync
         phase = result.error != nil ? .error : .idle
-        _Concurrency.Task { await self.refreshStatus() }
+        _Concurrency.Task {
+            let cur = await self.engine.currentE2EEStatus()
+            let nextEncrypted = cur?.isEncryptedActive ?? false
+            if nextEncrypted != self.e2eeActive {
+                self.e2eeActive = nextEncrypted
+                if self.active && self.signedIn() { self.startSSE() }
+            }
+            await self.refreshStatus()
+        }
     }
 
     private func refreshStatus() async {

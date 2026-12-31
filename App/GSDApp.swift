@@ -13,6 +13,7 @@ struct GSDApp: App {
     @State private var session: SessionStore
     @State private var syncEngine: SyncEngine
     @State private var coordinator: SyncCoordinator
+    @State private var e2eeStore: E2EEStateStore
     @State private var widgetRefresher: WidgetSnapshotRefresher
     @State private var reminderResyncer: ReminderResyncer
     @State private var watchSession: WatchSessionCoordinator
@@ -98,17 +99,23 @@ struct GSDApp: App {
         // Sync engine (Phase 5c). Writes the shared repos directly; tokenProvider proxies to
         // AuthService.validToken (nil ⇒ no-op). deviceName read here on the main-actor init.
         let deviceName = UIDevice.current.name
+        let deviceId = DeviceIdentity.current(nameProvider: { deviceName }).deviceId
+        let e2eeKeyStore: any E2EEKeyStore = isolated ? InMemoryE2EEKeyStore() : SharedE2EEKeychain.shared
+        let e2eePinStore = E2EEPinStore(defaults: AppGroupDefaults.shared)
+        let pbClient = PocketBaseClient(baseURL: AuthConfig.live.baseURL)
         let syncEngine = SyncEngine(
-            client: PocketBaseClient(baseURL: AuthConfig.live.baseURL),
+            client: pbClient,
             tasks: taskRepo, queue: queueRepo,
             tombstones: GRDBTombstoneRepository(database),   // archive + trash block stale remote copies
             cursor: syncCursor,
-            deviceId: DeviceIdentity.current(nameProvider: { deviceName }).deviceId,
+            deviceId: deviceId,
             tokenProvider: { try await authService.validToken() },
             rawToken: { tokenStore.load() },   // no refresh: an expired or ended session can still say so
             forgetRefusedToken: { authService.forget(refusedToken: $0) },   // a 401 ends the session
             history: historyRepo,
             reminders: scheduler,              // reconcile cancels as it removes a task
+            e2eeKeyStore: e2eeKeyStore,
+            e2eePinStore: e2eePinStore,
             // Nothing runs as an account SessionStore hasn't accepted for this device's tasks.
             accountAccepted: { AccountSwitch.isAccepted($0) })
         _syncEngine = State(initialValue: syncEngine)
@@ -120,6 +127,17 @@ struct GSDApp: App {
             tokenProvider: { try? await authService.validToken() },
             signedIn: { tokenStore.load() != nil })
         _coordinator = State(initialValue: coordinator)
+        let e2eeManager = E2EEVaultManager(
+            client: pbClient,
+            keyStore: e2eeKeyStore,
+            pinStore: e2eePinStore,
+            deviceId: deviceId,
+            tokenProvider: { try await authService.validToken() },
+            onNewSessionToken: { newToken in try? tokenStore.save(newToken) })
+        let e2eeStore = E2EEStateStore(manager: e2eeManager, coordinator: coordinator)
+        _e2eeStore = State(initialValue: e2eeStore)
+        coordinator.onSignOutCleanup = { e2eeStore.signOutCleanup() }
+        coordinator.onEraseCleanup = { e2eeStore.eraseLocalCleanup() }
         store.onMutation = { coordinator.scheduleDebouncedPush() }
         // Auto-archive deletes each archived task's server copy (parity B-43). Signed in, it runs
         // only after a sync has pulled, so it never archives a stale local copy of a task that was
@@ -202,6 +220,7 @@ struct GSDApp: App {
                 .environment(store)
                 .environment(session)
                 .environment(coordinator)
+                .environment(e2eeStore)
                 .demoClock(demoClock)   // freezes relative-date rendering in the demo harness; no-op otherwise
                 .preferredColorScheme(DemoLaunch.appearance ?? AppTheme(rawValue: themeRaw)?.colorScheme)
                 .tint(Surface.ink) // quiet graphite chrome; genuine actions opt into Surface.tint

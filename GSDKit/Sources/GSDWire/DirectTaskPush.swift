@@ -18,6 +18,7 @@ public struct DirectTaskPush: Sendable {
         case tokenExpired       // the app will refresh it; the outbox path covers this capture
         case malformedToken     // no `id` claim → no owner to stamp (SyncEngine refuses this too)
         case noDeviceIdentity   // the app has never written `deviceId` to the App Group
+        case e2eeLocked         // account uses E2EE and the vault is locked/migrating/rotating
     }
     public enum Outcome: Equatable, Sendable {
         case pushed(recordID: String)
@@ -30,6 +31,8 @@ public struct DirectTaskPush: Sendable {
     private let deviceID: @Sendable () -> String?
     private let now: @Sendable () -> Date
     private let defaultReminder: @Sendable () -> Int
+    private let e2eeKeyStore: (any E2EEKeyStore)?
+    private let checkVaultBeforePush: Bool
 
     /// - Parameters:
     ///   - client: a `PocketBaseClient`; the extension passes one over a short-timeout session.
@@ -37,16 +40,23 @@ public struct DirectTaskPush: Sendable {
     ///   - deviceID: the App-Group `deviceId`, or nil if the app has never set it.
     ///   - defaultReminder: this device's Default reminder in minutes; a shared task has no offset
     ///     of its own, and the wire always carries a number (D-10).
+    ///   - e2eeKeyStore: App-Group Keychain holding the unlocked DEK when E2EE is active.
+    ///   - checkVaultBeforePush: when true (live Share Extension), queries `/api/gsd/e2ee/vault`
+    ///     first so an E2EE account either encrypts directly or safely defers to the outbox.
     public init(client: PocketBaseClient,
                 token: @escaping @Sendable () -> String?,
                 deviceID: @escaping @Sendable () -> String?,
                 defaultReminder: @escaping @Sendable () -> Int,
-                now: @escaping @Sendable () -> Date = { Date() }) {
+                now: @escaping @Sendable () -> Date = { Date() },
+                e2eeKeyStore: (any E2EEKeyStore)? = nil,
+                checkVaultBeforePush: Bool = false) {
         self.client = client
         self.token = token
         self.deviceID = deviceID
         self.now = now
         self.defaultReminder = defaultReminder
+        self.e2eeKeyStore = e2eeKeyStore
+        self.checkVaultBeforePush = checkVaultBeforePush
     }
 
     public func attempt(_ task: Task) async -> Outcome {
@@ -56,6 +66,24 @@ public struct DirectTaskPush: Sendable {
         guard let deviceID = deviceID(), !deviceID.isEmpty else { return .skipped(.noDeviceIdentity) }
         let record = TaskWireMapper.toWire(task, owner: owner, deviceId: deviceID, defaultReminder: defaultReminder())
         do {
+            if checkVaultBeforePush {
+                let status = try await client.fetchVaultStatus(token: token)
+                if status.hasVault {
+                    guard let vault = status.vault,
+                          vault.state == "active",
+                          let storedKey = e2eeKeyStore?.load(for: owner),
+                          storedKey.vaultUuid == vault.vaultUuid,
+                          storedKey.keyVersion == vault.keyVersion,
+                          let dek = try? storedKey.dekBytes() else {
+                        return .skipped(.e2eeLocked)
+                    }
+                    let encBody = try E2EEWireMapper.encrypt(record, dek: dek, keyVersion: vault.keyVersion)
+                    return .pushed(recordID: try await client.createEncryptedTask(encBody, token: token))
+                }
+                if status.accountMode == "e2ee_required" || status.accountMode == "new_e2ee_default" {
+                    return .skipped(.e2eeLocked)
+                }
+            }
             return .pushed(recordID: try await client.createTask(record, token: token))
         } catch {
             return .failed(String("\(error)".prefix(200)))

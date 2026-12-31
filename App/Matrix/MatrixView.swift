@@ -171,6 +171,6 @@ func paletteButton(_ palette: PaletteController) -> some ToolbarContent {
 func syncStatusChip(_ sync: SyncCoordinator, _ palette: PaletteController) -> some ToolbarContent {
     ToolbarItem(placement: .topBarTrailing) {
         SyncStatusChip(phase: sync.phase, pendingCount: sync.pendingCount,
-                       health: sync.health) { palette.compactTab = 3 }
+                       health: sync.health, isE2EEPaused: sync.isE2EEPaused) { palette.compactTab = 3 }
     }
 }

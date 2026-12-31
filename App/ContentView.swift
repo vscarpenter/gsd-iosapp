@@ -386,7 +386,7 @@ private struct RegularRootView: View {
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     SyncStatusChip(phase: sync.phase, pendingCount: sync.pendingCount,
-                                   health: sync.health) { palette.regularSelection = .settings }
+                                   health: sync.health, isE2EEPaused: sync.isE2EEPaused) { palette.regularSelection = .settings }
                 }
             }
             .sheet(item: $editorTarget) { SmartViewEditorView(target: $0).environment(store) }  // Catalyst re-inject (see above)

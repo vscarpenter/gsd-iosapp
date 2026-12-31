@@ -58,6 +58,10 @@ let package = Package(
             // tests/fixtures/cross-platform/ file; the watch mapping test runs it.
             resources: [.copy("Fixtures")]
         ),
-        .testTarget(name: "GSDWireTests", dependencies: ["GSDWire"]),
+        .testTarget(
+            name: "GSDWireTests",
+            dependencies: ["GSDWire"],
+            resources: [.copy("Fixtures")]
+        ),
     ]
 )

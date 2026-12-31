@@ -22,7 +22,9 @@ final class ShareViewController: UIViewController {
         defaultReminder: {
             UserDefaults(suiteName: AppGroup.id)?.object(forKey: AppGroup.defaultReminderKey) as? Int
                 ?? AppGroup.fallbackDefaultReminder
-        })
+        },
+        e2eeKeyStore: SharedE2EEKeychain.shared,
+        checkVaultBeforePush: true)
 
     private static func shortBudgetSession() -> URLSession {
         let config = URLSessionConfiguration.ephemeral

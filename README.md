@@ -30,8 +30,8 @@ All testable logic lives in a layered Swift package (`GSDKit/`); the app and its
 |---|---|---|
 | **`GSDModel`** | Pure domain — `Task`, `Quadrant`, capture parser, recurrence, dependency graph, filtering, validation, analytics, import/export | _nothing_ |
 | **`GSDStore`** | [GRDB](https://github.com/groue/GRDB.swift) persistence — `AppDatabase` + migrations, repositories over `ValueObservation`, the `@Observable TaskStore` (single mutation path) | GSDModel + GRDB |
-| **`GSDWire`** | GRDB-free PocketBase wire layer: the request core, task record and mapper, JWT, a one-shot task push and the shared session token, so the Share Extension can push a task without the store | GSDModel only |
-| **`GSDSync`** | Foundation-only PocketBase REST + SSE sync — a pure `actor SyncEngine` (pull / push / last-write-wins), OAuth2-PKCE auth | GSDModel + GSDStore + GSDWire |
+| **`GSDWire`** | GRDB-free PocketBase wire layer: the request core, task record and mapper, JWT, `GSD-E2EE-v1` CryptoKit/CommonCrypto primitives, App-Group E2EE Keychain, a one-shot task push and the shared session token, so the Share Extension can push a task (plaintext or encrypted) without the store | GSDModel only |
+| **`GSDSync`** | Foundation-only PocketBase REST + SSE sync — a pure dual-mode `actor SyncEngine` (plaintext + `GSD-E2EE-v1` encrypted pull / push / last-write-wins), `E2EEVaultManager` (migration, DEK rotation, passphrase/recovery management), OAuth2-PKCE auth | GSDModel + GSDStore + GSDWire |
 | **`GSDSnapshot`** | GRDB-free app↔extension contract — `WidgetSnapshot`, Share-Extension outbox, `gsd://` deep links | GSDModel only |
 
 The **app** (`App/`) is SwiftUI organized by feature folder. **Extensions** (`Widgets/`, `ShareExtension/`) are GRDB-free and talk to the app through `GSDSnapshot` + a shared App Group.

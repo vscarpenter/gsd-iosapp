@@ -133,6 +133,10 @@ struct DataStorageView: View {
     private func runImport(mode: TaskStore.ImportMode) {
         guard let data = pendingImportData else { return }
         pendingImportData = nil
+        if mode == .replace && sync.isE2EEPaused {
+            statusMessage = String(localized: "Unlock your encryption vault in Settings before replacing all tasks.")
+            return
+        }
         _Concurrency.Task {
             do {
                 let result = try await store.importTasks(data, mode: mode)

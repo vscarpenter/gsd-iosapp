@@ -137,6 +137,7 @@ struct SettingsView: View {
                     Label(String(localized: "Sync History"), systemImage: "clock.arrow.circlepath")
                 }
                 .foregroundStyle(Surface.ink)   // navigation reads ink, not tide; chevron stays system gray
+                E2EESettingsSection()
                 signOutButton
                 signOutEverywhereButton
                 if session.signOutEverywhereFailed {

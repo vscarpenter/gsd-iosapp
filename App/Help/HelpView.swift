@@ -330,6 +330,10 @@ struct HelpView: View {
                 .font(.callout)
                 .foregroundStyle(Surface.ink2)
                 .fixedSize(horizontal: false, vertical: true)
+            Text(String(localized: "If your account uses end-to-end encryption, tasks are encrypted on this device before syncing. A lock icon means this device needs your passphrase or 56-character Recovery Key in Settings › Account to resume syncing. If you forget your passphrase on an unlocked device, you can reset it after verifying with Face ID, Touch ID, or your device passcode."))
+                .font(.callout)
+                .foregroundStyle(Surface.ink2)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
