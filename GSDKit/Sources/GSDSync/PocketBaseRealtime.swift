@@ -15,9 +15,9 @@ public final class PocketBaseRealtime: Sendable {
         self.session = session
     }
 
-    /// Yields the `data` JSON string of each `tasks` event. Throws on connect/subscribe failure (the
-    /// coordinator catches + retries with backoff). Cancelling the consuming task disconnects.
-    public func events(token: String) -> AsyncThrowingStream<String, Error> {
+    /// Yields the `data` JSON string of each subscription event (`tasks` or `encrypted_tasks`).
+    /// Throws on connect/subscribe failure (the coordinator catches + retries with backoff).
+    public func events(token: String, collection: String = "tasks") -> AsyncThrowingStream<String, Error> {
         AsyncThrowingStream { continuation in
             let streamTask = _Concurrency.Task { [baseURL, session] in
                 do {
@@ -40,11 +40,11 @@ public final class PocketBaseRealtime: Sendable {
                                 throw PocketBaseError.network("realtime: PB_CONNECT without clientId")
                             }
                             try await Self.subscribe(baseURL: baseURL, session: session,
-                                                     clientId: clientId, token: token)
+                                                     clientId: clientId, token: token, collection: collection)
                             subscribed = true
                             continue
                         }
-                        if subscribed, event.event == "tasks" || event.data.contains("\"action\"") {
+                        if subscribed, event.event == collection || event.data.contains("\"action\"") {
                             continuation.yield(event.data)
                         }
                     }
@@ -57,12 +57,13 @@ public final class PocketBaseRealtime: Sendable {
         }
     }
 
-    private static func subscribe(baseURL: String, session: URLSession, clientId: String, token: String) async throws {
+    private static func subscribe(baseURL: String, session: URLSession, clientId: String,
+                                  token: String, collection: String) async throws {
         var req = URLRequest(url: URL(string: baseURL + "/api/realtime")!)
         req.httpMethod = "POST"
         req.setValue(token, forHTTPHeaderField: "Authorization")
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.httpBody = try JSONSerialization.data(withJSONObject: ["clientId": clientId, "subscriptions": ["tasks"]])
+        req.httpBody = try JSONSerialization.data(withJSONObject: ["clientId": clientId, "subscriptions": [collection]])
         let (_, response) = try await session.data(for: req)
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
             throw PocketBaseError.network("realtime subscribe failed")

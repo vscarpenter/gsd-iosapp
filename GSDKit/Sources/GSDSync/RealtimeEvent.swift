@@ -16,3 +16,15 @@ struct RealtimeEvent: Decodable {
         record = try? c.decode(PocketBaseTaskRecord.self, forKey: .record)
     }
 }
+
+struct EncryptedRealtimeEvent: Decodable {
+    let action: RealtimeEvent.Action
+    let record: EncryptedTaskRecord?
+
+    enum CodingKeys: String, CodingKey { case action, record }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        action = try c.decode(RealtimeEvent.Action.self, forKey: .action)
+        record = try? c.decode(EncryptedTaskRecord.self, forKey: .record)
+    }
+}

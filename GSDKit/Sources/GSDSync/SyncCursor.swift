@@ -17,6 +17,7 @@ import GSDStore   // AppGroupDefaults
 public struct SyncCursor: @unchecked Sendable {
     private let defaults: UserDefaults
     private let key = "gsd.sync.lastServerUpdated"
+    private let encryptedKey = "gsd.sync.lastEncryptedUpdated"
     private let legacyKey = "gsd.sync.lastSyncAt"
     private let versionKey = "gsd.sync.contractVersion"
     private let signInDropKey = "gsd.sync.signInDropOwed"
@@ -51,6 +52,16 @@ public struct SyncCursor: @unchecked Sendable {
         defaults.removeObject(forKey: legacyKey)
     }
 
+    func loadEncrypted() -> String? {
+        defaults.string(forKey: encryptedKey)
+    }
+
+    func advanceEncrypted(maxApplied: Date?) {
+        guard let maxApplied else { return }
+        defaults.set(WireDate.formatPocketBase(maxApplied.addingTimeInterval(-5)), forKey: encryptedKey)
+        defaults.set(Self.contractVersion, forKey: versionKey)
+    }
+
     /// The contract the local rows were last pulled under. 0 when none is stored: a build from
     /// before the contract existed, or a fresh install.
     func storedVersion() -> Int { defaults.integer(forKey: versionKey) }
@@ -66,6 +77,7 @@ public struct SyncCursor: @unchecked Sendable {
     /// forgetting it would make this build's next sync read as an older build's (C4-1, C4-3).
     func clear() {
         defaults.removeObject(forKey: key)
+        defaults.removeObject(forKey: encryptedKey)
         defaults.removeObject(forKey: legacyKey)
     }
 

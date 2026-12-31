@@ -20,6 +20,8 @@ public struct SyncResult: Equatable, Sendable {
     /// `notSignedIn`, so a caller that knows nothing of this flag reads the run as one with no
     /// session. An erase sets `error` instead: "not signed in" there means nothing to erase.
     public var awaitingAccountChoice = false
+    /// Non-nil when sync paused cleanly because E2EE requires unlock, migration, rotation, or user review.
+    public var e2eePaused: E2EEStatus?
     public var error: String?
 }
 
@@ -72,6 +74,10 @@ public actor SyncEngine {
     private let accountAccepted: @Sendable (String) -> Bool
     /// This device's Default reminder, for a task whose offset is still null at push time (D-10).
     private let defaultReminder: @Sendable () -> Int
+    private let e2eeKeyStore: (any E2EEKeyStore)?
+    private let e2eePinStore: E2EEPinStore?
+    private var lastE2EEStatus: E2EEStatus?
+    private var wasE2EEPaused = false
     private var isSyncing = false
     private var isErasing = false      // §3.4: suppresses pull during a destructive erase/replace drain (Group D)
 
@@ -92,12 +98,15 @@ public actor SyncEngine {
                 history: any SyncHistoryRepository = NoopSyncHistoryRepository(),
                 reminders: any ReminderScheduling = NoopReminderScheduler(),
                 defaultReminder: @escaping @Sendable () -> Int = SyncEngine.deviceDefaultReminder,
+                e2eeKeyStore: (any E2EEKeyStore)? = nil,
+                e2eePinStore: E2EEPinStore? = nil,
                 accountAccepted: @escaping @Sendable (String) -> Bool) {
         self.init(client: client, tasks: tasks, queue: queue, tombstones: tombstones, cursor: cursor,
                   deviceId: deviceId, tokenProvider: tokenProvider, rawToken: rawToken,
                   forgetRefusedToken: forgetRefusedToken, fenced: true,
                   now: now, throttleMs: throttleMs, history: history, reminders: reminders,
-                  defaultReminder: defaultReminder, accountAccepted: accountAccepted)
+                  defaultReminder: defaultReminder, e2eeKeyStore: e2eeKeyStore, e2eePinStore: e2eePinStore,
+                  accountAccepted: accountAccepted)
     }
 
     /// Test seam for the many engine tests that never archive or trash a task or end a session.
@@ -110,12 +119,15 @@ public actor SyncEngine {
          throttleMs: Int = 100,
          history: any SyncHistoryRepository = NoopSyncHistoryRepository(),
          defaultReminder: @escaping @Sendable () -> Int = SyncEngine.deviceDefaultReminder,
+         e2eeKeyStore: (any E2EEKeyStore)? = nil,
+         e2eePinStore: E2EEPinStore? = nil,
          accountAccepted: @escaping @Sendable (String) -> Bool = { _ in true }) {
         self.init(client: client, tasks: tasks, queue: queue, tombstones: NoTombstones(), cursor: cursor,
                   deviceId: deviceId, tokenProvider: tokenProvider, rawToken: rawToken,
                   forgetRefusedToken: { _ in }, fenced: false,
                   now: now, throttleMs: throttleMs, history: history, reminders: NoopReminderScheduler(),
-                  defaultReminder: defaultReminder, accountAccepted: accountAccepted)
+                  defaultReminder: defaultReminder, e2eeKeyStore: e2eeKeyStore, e2eePinStore: e2eePinStore,
+                  accountAccepted: accountAccepted)
     }
 
     private init(client: PocketBaseClient, tasks: any TaskRepository, queue: any SyncQueueRepository,
@@ -126,6 +138,8 @@ public actor SyncEngine {
                  now: @escaping @Sendable () -> Date, throttleMs: Int,
                  history: any SyncHistoryRepository, reminders: any ReminderScheduling,
                  defaultReminder: @escaping @Sendable () -> Int,
+                 e2eeKeyStore: (any E2EEKeyStore)?,
+                 e2eePinStore: E2EEPinStore?,
                  accountAccepted: @escaping @Sendable (String) -> Bool) {
         self.client = client; self.tasks = tasks; self.queue = queue; self.tombstones = tombstones
         self.accountAccepted = accountAccepted
@@ -135,6 +149,8 @@ public actor SyncEngine {
         self.fenced = fenced
         self.now = now; self.throttleMs = throttleMs; self.history = history; self.reminders = reminders
         self.defaultReminder = defaultReminder
+        self.e2eeKeyStore = e2eeKeyStore
+        self.e2eePinStore = e2eePinStore
     }
 
     /// The App-Group Default reminder, read when a push needs it.
@@ -168,6 +184,47 @@ public actor SyncEngine {
 
     private func sessionChanged(from owner: String) -> Bool { fenced && sessionOwner() != owner }
 
+    private enum SyncMode {
+        case plaintext
+        case encrypted(dek: Data, vault: VaultRecord)
+        case paused(E2EEStatus)
+    }
+
+    public func currentE2EEStatus() -> E2EEStatus? { lastE2EEStatus }
+
+    public func setObservedE2EEStatus(_ status: E2EEStatus?) {
+        lastE2EEStatus = status
+        if let status, status.isSyncPaused { wasE2EEPaused = true }
+    }
+
+    private func resolveSyncMode(token: String, owner: String) async throws -> SyncMode {
+        guard let keyStore = e2eeKeyStore, let pinStore = e2eePinStore else { return .plaintext }
+        let statusResp = try await client.fetchVaultStatus(token: token)
+        let pin = pinStore.load(for: owner)
+        let storedKey = keyStore.load(for: owner)
+        let evaluated = E2EEStateEvaluator.evaluate(ownerId: owner, status: statusResp, pin: pin, storedKey: storedKey)
+        lastE2EEStatus = evaluated
+        switch evaluated {
+        case .plaintext:
+            return .plaintext
+        case .active(let vault):
+            guard let storedKey, let dek = try? storedKey.dekBytes() else {
+                let locked = E2EEStatus.locked(vault: vault)
+                lastE2EEStatus = locked
+                wasE2EEPaused = true
+                return .paused(locked)
+            }
+            if pin == nil || pin?.vaultVersion != vault.vaultVersion || pin?.keyVersion != vault.keyVersion {
+                pinStore.save(E2EEPin(ownerId: owner, vaultUuid: vault.vaultUuid,
+                                      vaultVersion: vault.vaultVersion, keyVersion: vault.keyVersion))
+            }
+            return .encrypted(dek: dek, vault: vault)
+        default:
+            wasE2EEPaused = true
+            return .paused(evaluated)
+        }
+    }
+
     private static let epoch = "1970-01-01 00:00:00.000Z"
 
     /// Pull remote → local (upsert-only; no deletes). LWW vs local; device-local preserved via the
@@ -175,9 +232,17 @@ public actor SyncEngine {
     /// contract bump (`SyncCursor.contractVersion`): the local copy may lack a field an older build
     /// never read, so a same-version record merges, and a local row that wins takes the fields it
     /// never read (`fillUnread`). Returns the applied count + the max `updated` seen.
-    func pull(token: String, since: String, backfillingFrom storedVersion: Int? = nil, owner: String? = nil) async throws -> (applied: Int, conflicts: Int, maxApplied: Date?) {
+    func pull(token: String, since: String, backfillingFrom storedVersion: Int? = nil, owner: String? = nil,
+              encryptedDek: Data? = nil) async throws -> (applied: Int, conflicts: Int, maxApplied: Date?) {
         if isErasing { return (0, 0, nil) }       // §3.4 pull-suppression gate (set during a destructive drain)
-        let records = try await client.listTasks(updatedSince: since, token: token)
+        let records: [PocketBaseTaskRecord]
+        if let dek = encryptedDek {
+            let encrypted = try await client.listEncryptedTasks(updatedSince: since, token: token)
+            // Fail closed: any decryption error aborts BEFORE advancing the pull cursor.
+            records = try encrypted.map { try E2EEWireMapper.decrypt($0, dek: dek) }
+        } else {
+            records = try await client.listTasks(updatedSince: since, token: token)
+        }
         var applied = 0
         var conflicts = 0
         var maxApplied: Date?
@@ -291,8 +356,10 @@ public actor SyncEngine {
     /// `expected_version`. A 412 means another device wrote after the listing: the row stays queued,
     /// uncharged, and the push moves to the next row. A 401 or 403 ends the push, also uncharged.
     /// ~throttle; 429 aborts the loop; across-sync retry (5/10/30/60/300 s) → `failed` after 5 (kept).
-    func push(token: String, owner: String) async throws -> (pushed: Int, failed: Int) {
-        var index = try await client.remoteIndex(token: token)
+    func push(token: String, owner: String, encrypted: (dek: Data, vault: VaultRecord)? = nil) async throws -> (pushed: Int, failed: Int) {
+        var index = encrypted != nil
+            ? try await client.encryptedRemoteIndex(token: token)
+            : try await client.remoteIndex(token: token)
         try await raiseEditsPastFastClocks(index, owner: owner)
         let nowMs = Int(now().timeIntervalSince1970 * 1000)
         var pushed = 0, failed = 0
@@ -301,77 +368,70 @@ public actor SyncEngine {
         for item in try await queue.pending() where isDue(item, nowMs: nowMs) {
             try fence(owner)   // outside the item's `do`: a session that ended must not spend this item's retries
             let remote = index[item.taskId]
-            // Parity S11 (Android `MalformedRemoteVersion`): a remote copy whose version is missing or
-            // unparseable can't be shown to be older, so an upsert must not overwrite it. Skip it and
-            // spend a retry, like any failed attempt. A delete goes on (R15): it carries no payload to
-            // compare, and the user asked for the record to go. The staleness guards below find no
-            // stamp to judge, and the guarded route still returns 412 if the record changed.
             if let remote, remote.clientUpdatedAt == nil, item.operation != .delete {
                 try await recordFailedAttempt(item, reason: "Remote task version is missing or malformed", nowMs: nowMs)
                 failed += 1; continue
             }
-            // payload-LWW-guard (upserts only): remote strictly newer than what we'd write → drop, let pull win.
             if item.operation != .delete, let payload = item.payload, let stamp = stamp(of: remote),
                LWW.isRemoteNewer(stamp, than: payload.updatedAt) {
                 try await queue.remove(id: item.id); continue
             }
-            // Resolved, not retried: the newer remote edit stays, and the next pull delivers it.
-            // A version this push wrote (F2), or this device's own +1 ms bump of the archived version
-            // from an earlier push (F3), is our write, not another device's edit. That excuses only the
-            // archived-version check. The queued-after check still applies, so a writer whose clock runs
-            // ahead keeps the delete stale here, as it is in the pull's tombstone logic.
             if item.operation == .delete,
                isStaleDelete(item, remote: stamp(of: remote),
                              ignoringArchivedVersion: isOwnWrite(item, remote, writtenThisPush)) {
                 try await queue.remove(id: item.id); continue
             }
-            // A rejected token lists as an empty account, so a task missing from the listing proves
-            // nothing until the account is confirmed. Once per push, before this item's error handling.
             if remote == nil, !identityConfirmed {
                 try await confirmIdentity(token: token, owner: owner)
                 identityConfirmed = true
-                try fence(owner)   // the identity request suspended; the session may have ended during it
+                try fence(owner)
             }
-            // The listed record and its version string, exactly as the server holds it. For an upsert, the
-            // check above means a listed record always has one, so this is nil only when the task isn't listed.
             let listed = remote.flatMap { entry in entry.version.map { (recordId: entry.recordId, version: $0) } }
             do {
                 switch item.operation {
                 case .delete:
-                    // R15: the raw listed string, or "" when the field is absent, because the hook reads
-                    // an absent version as "". A value over 64 characters gets a 400 and is charged below.
                     if let remote {
-                        try await client.deleteTaskGuarded(recordId: remote.recordId, expectedVersion: remote.version ?? "", token: token)
+                        if encrypted != nil {
+                            try await client.deleteEncryptedTaskGuarded(recordId: remote.recordId, expectedVersion: remote.version ?? "", token: token)
+                        } else {
+                            try await client.deleteTaskGuarded(recordId: remote.recordId, expectedVersion: remote.version ?? "", token: token)
+                        }
                     }
-                    // The record is gone, so a later same-drain create for this task must POST, not
-                    // PATCH the deleted record. A delete that threw never reaches this line.
                     index.removeValue(forKey: item.taskId)
                 case .create, .update:
                     guard var payload = item.payload else { break }
                     try await resolveNotifyBefore(of: &payload, owner: owner)
-                    let current = try await tasks.fetch(id: item.taskId)   // placement comes from the row, not the payload
+                    let current = try await tasks.fetch(id: item.taskId)
                     let wire = TaskWireMapper.toWire(payload, current: current, owner: owner, deviceId: deviceId,
                                                      recordId: remote?.recordId ?? "",
                                                      defaultReminder: defaultReminder())
                     if let listed {
                         var guarded = wire
+                        // CRITICAL: compute +1ms CAS bump BEFORE encrypting so AAD client_updated_at matches wire!
                         guarded.clientUpdatedAt = LWW.guardedVersion(outgoing: wire.clientUpdatedAt, expected: listed.version)
-                        try await client.updateTaskGuarded(recordId: listed.recordId, expectedVersion: listed.version,
-                                                           record: guarded, token: token)
-                        // A second write to this task in the same push expects the version this one stored.
+                        if let enc = encrypted {
+                            let encBody = try E2EEWireMapper.encrypt(guarded, dek: enc.dek, keyVersion: enc.vault.keyVersion)
+                            try await client.updateEncryptedTaskGuarded(recordId: listed.recordId, expectedVersion: listed.version,
+                                                                        body: encBody, token: token)
+                        } else {
+                            try await client.updateTaskGuarded(recordId: listed.recordId, expectedVersion: listed.version,
+                                                               record: guarded, token: token)
+                        }
                         index[item.taskId] = RemoteIndexEntry(recordId: listed.recordId, version: guarded.clientUpdatedAt, deviceId: deviceId)
                         writtenThisPush[item.taskId] = guarded.clientUpdatedAt
-                        // F1: the server holds the bumped stamp, so the local row takes it too, or a later
-                        // archive would carry the old one and read the server's copy as a newer edit.
                         if guarded.clientUpdatedAt != WireDate.format(payload.updatedAt),
                            let sent = WireDate.parse(guarded.clientUpdatedAt) {
                             try fence(owner)
                             _ = try await tasks.restampIfUnchanged(id: payload.id, from: payload.updatedAt, to: sent)
                         }
                     } else {
-                        // Record the new recordId in the live index so a later same-drain DELETE for the
-                        // same task_id finds it (else the create leaks an orphan remote record).
-                        let newRecordId = try await client.createTask(wire, token: token)
+                        let newRecordId: String
+                        if let enc = encrypted {
+                            let encBody = try E2EEWireMapper.encrypt(wire, dek: enc.dek, keyVersion: enc.vault.keyVersion)
+                            newRecordId = try await client.createEncryptedTask(encBody, token: token)
+                        } else {
+                            newRecordId = try await client.createTask(wire, token: token)
+                        }
                         index[item.taskId] = RemoteIndexEntry(recordId: newRecordId, version: wire.clientUpdatedAt, deviceId: deviceId)
                         writtenThisPush[item.taskId] = wire.clientUpdatedAt
                     }
@@ -381,8 +441,7 @@ public actor SyncEngine {
             } catch let e as PocketBaseError {
                 if case .http(429, _) = e { break }                    // 429 → abort
                 if case .pocketBase(429, _) = e { break }
-                // 412: another device wrote after the listing. Not a failure and not charged; the row
-                // stays queued, and the next push lists again so last-write-wins decides. Reported quietly, not as an error.
+                if encrypted != nil, Self.status(of: e) == 409 { break } // vault rotating or key_version changed → pause cleanly without spending retries
                 if case .http(412, _) = e { continue }
                 if case .pocketBase(412, _) = e { continue }
                 if Self.endsTheRun(e) { throw e }                      // 401/403: the session is the problem, not this row
@@ -471,8 +530,10 @@ public actor SyncEngine {
     /// snapshot already has its protection visible to this later read (Fix E). The index fails closed
     /// (parity S10): an incomplete or unidentifiable listing throws before anything is deleted,
     /// instead of reading a record it couldn't decode as deleted on the server.
-    func reconcileDeletions(token: String, owner: String) async throws -> Int {
-        let remoteIds = Set(try await client.remoteIndex(token: token).keys)
+    func reconcileDeletions(token: String, owner: String, encrypted: Bool = false) async throws -> Int {
+        let remoteIds = encrypted
+            ? Set(try await client.encryptedRemoteIndex(token: token).keys)
+            : Set(try await client.remoteIndex(token: token).keys)
         let snapshot = try await tasks.fetchAll()
         let rows = try await queue.all()
         let queuedIds = Set(rows.map(\.taskId))
@@ -548,45 +609,45 @@ public actor SyncEngine {
         do {
             cursor.clearSessionEnded()                                              // a session exists, so an ended one's notice is spent
             cursor.adopt(owner: owner)                                              // another account's cursor is forgotten first
+            let mode = try await resolveSyncMode(token: token, owner: owner)
+            if case .paused(let status) = mode {
+                result.e2eePaused = status
+                return result
+            }
+            let encTuple: (dek: Data, vault: VaultRecord)? = if case .encrypted(let dek, let vault) = mode { (dek, vault) } else { nil }
             try await dropSignedOutDeletesIfOwed()                                  // resurrect on sight: before anything else
-            if cursor.load() == nil { try await seedExistingTasks(owner: owner) }      // first-sync seed BEFORE pull/reconcile
-            // Revive `.failed` items so the push loop drains them again. Done on any user-app-open
-            // event (manual Sync Now, cold launch, return-to-foreground) and when the network
-            // returns — but NOT on the in-session `.periodic` timer or `.mutation`, which would
-            // hammer a persistently-rejecting server every cycle. §7.7 promises a retry on
-            // explicit/contextual user action, not a background loop; a poison item stays `.failed`
-            // (kept, never dropped) and re-surfaces in the sync-health warning between attempts.
+            let hasCursor = encTuple != nil ? (cursor.loadEncrypted() != nil) : (cursor.load() != nil)
+            if !hasCursor { try await seedExistingTasks(owner: owner) }             // first-sync seed BEFORE pull/reconcile
+            let reviveAfterUnlock = encTuple != nil && wasE2EEPaused
+            if reviveAfterUnlock { wasE2EEPaused = false }
             switch trigger {
             case .manual, .networkRegained, .launch, .foreground: try await requeueFailed(owner: owner)
-            case .signIn, .periodic, .mutation, .background: break
+            case .signIn, .periodic, .mutation, .background:
+                if reviveAfterUnlock { try await requeueFailed(owner: owner) }
             }
-            // Rows pulled under an older contract lack a field this build reads, and an older build's
-            // cursor sits past them, so pull everything once before any push. The pull repairs those
-            // rows, and push reads placement from the row, so a seeded or queued payload that still
-            // lacks the field doesn't send it empty (C4-1, C4-2).
             let backfill = cursor.needsBackfill()
-            let since = backfill ? Self.epoch : (cursor.load() ?? Self.epoch)
+            let loadedCursor = encTuple != nil ? cursor.loadEncrypted() : cursor.load()
+            let since = backfill ? Self.epoch : (loadedCursor ?? Self.epoch)
             let (pulled, conflicts, maxApplied) = try await pull(token: token, since: since,
                                                                  backfillingFrom: backfill ? cursor.storedVersion() : nil,
-                                                                 owner: owner)
+                                                                 owner: owner,
+                                                                 encryptedDek: encTuple?.dek)
             try fence(owner)
-            // Tasks deleted while signed out come back before the push, so it never sees them. A step
-            // that fails forgets nothing (rule 5), and it mustn't hold back the user's own edits, so
-            // it's logged and the run goes on to the push, as web does, unless it ends the run.
             result.pulled = pulled
             do {
-                result.pulled += try await resurrectOnSight(token: token, owner: owner)
+                result.pulled += try await resurrectOnSight(token: token, owner: owner, encryptedDek: encTuple?.dek)
             } catch where !Self.endsTheRun(error) {
                 Self.log.error("Resurrect on sight failed, ids kept for the next run: \(String(describing: type(of: error)), privacy: .public) \(String(describing: error))")
             }
-            let (pushed, failed) = try await push(token: token, owner: owner)
+            let (pushed, failed) = try await push(token: token, owner: owner, encrypted: encTuple)
             result.pushed = pushed; result.failed = failed
-            result.deleted = try await reconcileDeletions(token: token, owner: owner)    // destructive — last
+            result.deleted = try await reconcileDeletions(token: token, owner: owner, encrypted: encTuple != nil)
             try fence(owner)                                               // sign-out cleared the cursor; keep it clear
-            cursor.advance(maxApplied: maxApplied)
-            // The full pull is spent only by a run that finished. A refused token lists as an empty
-            // account, and that run can't get this far: with rows to repair, reconcile asks
-            // auth-refresh and stops. Stamped after the pull, a guest's empty listing spent it.
+            if encTuple != nil {
+                cursor.advanceEncrypted(maxApplied: maxApplied)
+            } else {
+                cursor.advance(maxApplied: maxApplied)
+            }
             if backfill { cursor.markBackfilled() }
             await record(trigger: trigger, result: result, conflicts: conflicts, start: start)
         } catch is StaleSyncSession {
@@ -641,8 +702,14 @@ public actor SyncEngine {
         do {
             cursor.clearSessionEnded()               // as in sync()
             cursor.adopt(owner: owner)               // as in sync(): the drop below decides by the cursor
+            let mode = try await resolveSyncMode(token: token, owner: owner)
+            if case .paused(let status) = mode {
+                result.e2eePaused = status
+                return result
+            }
+            let encTuple: (dek: Data, vault: VaultRecord)? = if case .encrypted(let dek, let vault) = mode { (dek, vault) } else { nil }
             try await dropSignedOutDeletesIfOwed()   // a push-only drain may be the first run after sign-in
-            let (pushed, failed) = try await push(token: token, owner: owner)
+            let (pushed, failed) = try await push(token: token, owner: owner, encrypted: encTuple)
             result.pushed = pushed; result.failed = failed
             await record(trigger: trigger, result: result, conflicts: 0, start: start)
         } catch is StaleSyncSession {
@@ -696,6 +763,22 @@ public actor SyncEngine {
         }
         let start = now()
         do {
+            let mode = try await resolveSyncMode(token: token, owner: owner)
+            switch mode {
+            case .paused(let status):
+                result.e2eePaused = status
+                result.error = status.pausedMessage ?? "Unlock your encryption vault before erasing synced data."
+                await record(trigger: .manual, result: result, conflicts: 0, start: start)
+                return result
+            case .encrypted:
+                try await confirmIdentity(token: token, owner: owner)
+                try await client.eraseAllEncryptedTasks(token: token)
+                for item in try await queue.all() { try await queue.remove(id: item.id) }
+                await record(trigger: .manual, result: result, conflicts: 0, start: start)
+                return result
+            case .plaintext:
+                break
+            }
             let index = try await client.remoteIndex(token: token)
             // A refused token lists as an empty account, and the App wipes the device on a clean
             // result. Only auth-refresh tells the two apart, so it's asked before the listing is
@@ -735,16 +818,44 @@ public actor SyncEngine {
     /// local `.delete` is pending (don't resurrect a just-deleted task); a delete is skipped when ANY op
     /// is pending for that task (queue-aware, like reconcile). Malformed/task_id-less payloads are
     /// skipped (the cadence safety-net reconciles).
-    public func applyRealtime(rawData: String) async {
-        guard let data = rawData.data(using: .utf8),
-              let event = try? JSONDecoder().decode(RealtimeEvent.self, from: data),
-              let record = event.record else { return }
-        // A late event from a session that already ended writes nothing. Checked again before each
-        // write, because the awaits below can outlast a sign-out.
+    public func applyRealtime(rawData: String, encrypted: Bool = false) async {
+        guard let data = rawData.data(using: .utf8) else { return }
+        let action: RealtimeEvent.Action
+        let record: PocketBaseTaskRecord
+
+        if encrypted {
+            guard let encEvent = try? JSONDecoder().decode(EncryptedRealtimeEvent.self, from: data),
+                  let encRecord = encEvent.record else { return }
+            action = encEvent.action
+            if action == .delete {
+                record = PocketBaseTaskRecord(
+                    id: encRecord.id, taskId: encRecord.taskId, owner: encRecord.owner,
+                    title: "", description: "", urgent: false, important: false, quadrant: "",
+                    dueDate: "", completed: false, completedAt: "", recurrence: "none",
+                    tags: [], subtasks: [], dependencies: [], notificationEnabled: true,
+                    notificationSent: false, notifyBefore: 0, lastNotificationAt: "",
+                    estimatedMinutes: nil, timeSpent: 0, timeEntries: [], snoozedUntil: "",
+                    clientUpdatedAt: encRecord.clientUpdatedAt, clientCreatedAt: encRecord.created,
+                    deviceId: encRecord.deviceId, updated: encRecord.updated
+                )
+            } else {
+                guard let owner = sessionOwner() ?? (encRecord.owner.isEmpty ? nil : encRecord.owner),
+                      let storedKey = e2eeKeyStore?.load(for: owner),
+                      let dek = try? storedKey.dekBytes(),
+                      let decrypted = try? E2EEWireMapper.decrypt(encRecord, dek: dek) else { return }
+                record = decrypted
+            }
+        } else {
+            // While an account has E2EE active or paused, ignore legacy plaintext `tasks` realtime events.
+            if let status = lastE2EEStatus, status.isEncryptedActive || status.isSyncPaused { return }
+            guard let event = try? JSONDecoder().decode(RealtimeEvent.self, from: data),
+                  let plain = event.record else { return }
+            action = event.action
+            record = plain
+        }
+
         let sessionAtStart = sessionOwner()
         if fenced && sessionAtStart == nil { return }
-        // An account the app hasn't accepted writes nothing here. Events missed while it waits
-        // arrive with the first sync after the choice.
         if let sessionAtStart, !accountAccepted(sessionAtStart) { return }
         if !record.owner.isEmpty {
             guard let token = try? await tokenProvider(),
@@ -752,20 +863,14 @@ public actor SyncEngine {
                   record.owner == owner
             else { return }       // fail closed when the event has an owner we cannot validate
         }
-        switch event.action {
+        switch action {
         case .create, .update:
             if !record.deviceId.isEmpty && record.deviceId == deviceId { return }   // echo-filter own writes
             guard let stamp = stamp(of: record) else { return }
-            // An edit can land, or another copy can be pulled, between the row's read and the save. Then
-            // nothing is saved, and the event is judged again. Any other failure skips the event, and the
-            // next pull retries.
             while (try? await landEvent(record, stamp: stamp, owner: sessionAtStart)) == .rowChanged {}
         case .delete:
             let pending = (try? await queue.all()) ?? []
             if pending.contains(where: { $0.taskId == record.taskId }) { return }   // queue-aware
-            // No live row: the task is archived or trashed here (an archive's own delete echoes
-            // back), or already gone. Deleting anyway would still scrub its id from other tasks'
-            // dependencies and restamp them with nothing queued, so they'd drift from the server.
             guard (try? await tasks.fetch(id: record.taskId)) != nil else { return }
             guard (try? fence(sessionAtStart)) != nil else { return }
             try? await tasks.delete(id: record.taskId)
@@ -856,10 +961,17 @@ public actor SyncEngine {
     /// confirmed, then each remembered task it lists comes back here. Every remembered id is then
     /// forgotten except one still waiting on this device (`waitsForThisDevice`).
     /// A throw forgets nothing, so a dead session or an incomplete listing tries again next run.
-    func resurrectOnSight(token: String, owner: String) async throws -> Int {
+    func resurrectOnSight(token: String, owner: String, encryptedDek: Data? = nil) async throws -> Int {
         let remembered = cursor.rememberedDeletes()
         guard !remembered.isEmpty else { return 0 }
-        let listing = try await client.listEveryTask(token: token)
+        let listing: [PocketBaseTaskRecord]
+        if let dek = encryptedDek {
+            let encrypted = try await client.listEveryEncryptedTask(token: token)
+            // Fail closed: if any row cannot be decrypted, throw BEFORE forgetting remembered ids!
+            listing = try encrypted.map { try E2EEWireMapper.decrypt($0, dek: dek) }
+        } else {
+            listing = try await client.listEveryTask(token: token)
+        }
         // A rejected token lists as an empty account; only auth-refresh tells them apart.
         try await confirmIdentity(token: token, owner: owner)
         var waiting = Set<String>()
@@ -897,6 +1009,8 @@ public actor SyncEngine {
     /// is a session the server ended, so neither is marked.
     private func endSessionIfRefused(_ error: Error, token: String, into result: inout SyncResult) {
         guard Self.status(of: error) == 401 else { return }
+        // Wipe unlocked DEK on 401 session refusal while preserving the TOFU pin.
+        e2eeKeyStore?.clear()
         forgetRefusedToken(token)
         noteEndedSession(into: &result)
     }
@@ -1025,7 +1139,8 @@ public actor SyncEngine {
         let expiry = token.flatMap { JWT.expiry($0) }
         return SyncHealth.evaluate(oldestPendingMs: oldestPendingMs, failedCount: failedCount,
                                    tokenExpiry: expiry, online: online, now: now(),
-                                   sessionEnded: token == nil && cursor.sessionEnded())
+                                   sessionEnded: token == nil && cursor.sessionEnded(),
+                                   e2eePausedMessage: lastE2EEStatus?.pausedMessage)
     }
 
     /// The server ended the last session and nobody has signed in since. The App asks at launch,

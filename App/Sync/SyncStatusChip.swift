@@ -10,13 +10,14 @@ struct SyncStatusChip: View {
     let phase: SyncCoordinator.Phase
     let pendingCount: Int
     let health: SyncHealth
+    var isE2EEPaused: Bool = false
     let onTap: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// Idle + healthy + nothing pending → render nothing (quiet until it matters).
     private var isQuiet: Bool {
-        phase == .idle && pendingCount == 0 && health.level == .ok
+        phase == .idle && pendingCount == 0 && health.level == .ok && !isE2EEPaused
     }
 
     var body: some View {
@@ -39,7 +40,10 @@ struct SyncStatusChip: View {
             Label(String(localized: "Sync error"), systemImage: "exclamationmark.icloud")
                 .foregroundStyle(Surface.alert)
         case .idle:
-            if health.level == .warning {
+            if isE2EEPaused {
+                Label(health.message ?? String(localized: "Encrypted sync locked"), systemImage: "lock.icloud")
+                    .foregroundStyle(QuadrantStyle.accent(.urgentNotImportant))
+            } else if health.level == .warning {
                 // Ochre = "attention, not alarm" — keeps a soft health warning visually
                 // distinct from the hard `Surface.alert` error above.
                 Label(health.message ?? String(localized: "Sync warning"), systemImage: "exclamationmark.icloud")
@@ -56,6 +60,7 @@ struct SyncStatusChip: View {
         case .syncing: return String(localized: "Syncing")
         case .error:   return String(localized: "Sync error")
         case .idle:
+            if isE2EEPaused { return health.message ?? String(localized: "Encrypted sync paused — unlock in Settings") }
             if health.level == .warning { return health.message ?? String(localized: "Sync warning") }
             return String(localized: "\(pendingCount) changes pending")
         }
